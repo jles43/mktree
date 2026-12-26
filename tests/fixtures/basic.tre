@@ -1,0 +1,13 @@
+D TREE
+F NOTE.TXT "Line1\nLine 2"
+F sample.bin copy sample.bin
+D TREE/ALPHA
+F DATA.BIN random 1024@8372
+F HIDDEN.BIN hex 00 01 02 04 08 10 20 40 80 hidden
+F SYSTEM.BIN "System" system
+D TREE/ALPHA/DEEP
+F EMPTY.SYS "" system
+F EMPTY.TXT "" date 20240229 time 123456
+D TREE/EMPTY
+D hidden TREE/HIDDEN
+D TREE/HIDDEN/CHILD

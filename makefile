@@ -1,0 +1,76 @@
+# Open Watcom 1.9, DOS or 32-bit OS/2
+# Use wmake VERBOSE=1 to show commands.
+!ifeq VERBOSE 1
+Q =
+!else
+Q = @
+!endif
+
+!ifndef TARGET
+TARGET = DOS
+!endif
+
+!ifdef __UNIX__
+SEP = /
+!else
+SEP = \
+!endif
+
+LINKER = wlink
+!ifeqi TARGET DOS
+OUTDIR = build$(SEP)dos
+CC = wcc
+CFLAGS = -bt=dos -mc -zq
+LINK_SYSTEM = dos
+STACK = option stack=49152
+!else ifeqi TARGET OS2
+OUTDIR = build$(SEP)os2
+CC = wcc386
+CFLAGS = -bt=os2 -zq
+LINK_SYSTEM = os2v2
+STACK =
+!else
+!error Invalid TARGET. Use TARGET=DOS or TARGET=OS2.
+!endif
+
+OUT = $(OUTDIR)$(SEP)
+OBJDIR = $(OUT)obj
+OBJ = $(OBJDIR)$(SEP)
+
+.c : src
+.h : src
+.obj : $(OBJDIR)
+.exe : $(OUTDIR)
+
+all : .SYMBOLIC mktree
+
+mktree : .SYMBOLIC dirs MKTREE.EXE
+
+dirs : .SYMBOLIC
+	$(Q)if not exist build mkdir build
+	$(Q)if not exist $(OUTDIR) mkdir $(OUTDIR)
+	$(Q)if not exist $(OBJDIR) mkdir $(OBJDIR)
+
+mktree.obj : mktree.c makefile
+
+MKTREE.EXE : mktree.obj
+
+MKTREE.EXE :
+	$(Q)$(LINKER) @<<
+option quiet
+system $(LINK_SYSTEM)
+$(STACK)
+name $(OUT)$^.
+file { $< }
+<<
+
+.c.obj :
+	$(Q)$(CC) $(CFLAGS) -fo=$(OBJ)$^&.obj $[@
+
+clean : .SYMBOLIC
+!ifdef __UNIX__
+	$(Q)rm -f $(OBJ)*.obj $(OUT)MKTREE.EXE
+!else
+	$(Q)if exist $(OBJ)*.obj del $(OBJ)*.obj
+	$(Q)if exist $(OUT)MKTREE.EXE del $(OUT)MKTREE.EXE
+!endif
