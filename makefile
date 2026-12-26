@@ -55,7 +55,21 @@ mktree.obj : mktree.c makefile
 
 MKTREE.EXE : mktree.obj
 
-MKTREE.EXE :
+functest.obj : tests$(SEP)functest.c makefile
+	$(Q)$(CC) $(CFLAGS) -fo=$(OBJ)$^&.obj $[@
+
+FUNCTEST.EXE : functest.obj
+
+functest : .SYMBOLIC dirs MKTREE.EXE FUNCTEST.EXE
+
+test : .SYMBOLIC functest
+!ifdef __UNIX__
+	$(Q)echo Run $(OUT)FUNCTEST.EXE from the project root on $(TARGET).
+!else
+	$(Q)$(OUT)FUNCTEST.EXE
+!endif
+
+MKTREE.EXE FUNCTEST.EXE :
 	$(Q)$(LINKER) @<<
 option quiet
 system $(LINK_SYSTEM)
@@ -69,8 +83,9 @@ file { $< }
 
 clean : .SYMBOLIC
 !ifdef __UNIX__
-	$(Q)rm -f $(OBJ)*.obj $(OUT)MKTREE.EXE
+	$(Q)rm -f $(OBJ)*.obj $(OUT)MKTREE.EXE $(OUT)FUNCTEST.EXE
 !else
 	$(Q)if exist $(OBJ)*.obj del $(OBJ)*.obj
 	$(Q)if exist $(OUT)MKTREE.EXE del $(OUT)MKTREE.EXE
+	$(Q)if exist $(OUT)FUNCTEST.EXE del $(OUT)FUNCTEST.EXE
 !endif
