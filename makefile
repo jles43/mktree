@@ -37,6 +37,11 @@ OUT = $(OUTDIR)$(SEP)
 OBJDIR = $(OUT)obj
 OBJ = $(OBJDIR)$(SEP)
 
+UNITY_DIR = tests$(SEP)unity
+UNITY = $(UNITY_DIR)$(SEP)src$(SEP)
+UNITY_HEADERS = $(UNITY)unity.h $(UNITY)unity_internals.h
+UNITY_FLAGS = -dUNITY_EXCLUDE_FLOAT
+
 .c : src
 .h : src
 .obj : $(OBJDIR)
@@ -50,6 +55,14 @@ dirs : .SYMBOLIC
 	$(Q)if not exist build mkdir build
 	$(Q)if not exist $(OUTDIR) mkdir $(OUTDIR)
 	$(Q)if not exist $(OBJDIR) mkdir $(OBJDIR)
+
+unity : .SYMBOLIC dirs unity.obj
+
+$(UNITY)unity.c :
+	$(Q)if not exist $^@ git submodule update --init -- $(UNITY_DIR)
+
+unity.obj : $(UNITY)unity.c $(UNITY_HEADERS) makefile
+	$(Q)$(CC) $(CFLAGS) $(UNITY_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
 main.obj : main.c internal.h mktree.h makefile
 mktree.obj : mktree.c internal.h mktree.h makefile

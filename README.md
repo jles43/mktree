@@ -16,3 +16,11 @@ The tests use `ftbasic`, `ftcopy` and `ftbad` under the target's build directory
 The invalid template test expects a diagnostic on line 3 and checks that
 the destination was never created.
 If creation fails, the test leaves that destination untouched for inspection.
+
+## Unity
+
+Unit tests use Unity 2.6.1 as a Git submodule. The normal build and
+functional tests do not require it. Run `wmake TARGET=DOS unity` or
+`wmake TARGET=OS2 unity` to build Unity separately. The first build
+initializes the submodule if needed. For offline builds, run
+`git submodule update --init -- tests/unity` before going offline.
