@@ -78,6 +78,7 @@ int mktree_create_from_string(
 /*
  * Return the prepared absolute destination path. The handle owns the
  * string, which remains valid until release, even after removal.
+ * Return NULL for a NULL handle or a failed preparation.
  */
 const char *mktree_path(const MkTree *tree);
 

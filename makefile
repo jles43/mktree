@@ -82,7 +82,7 @@ treetest.obj : tests$(SEP)treetest.c mktree.c internal.h mktree.h &
                $(UNITY_HEADERS) makefile
 	$(Q)$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
-TREETEST.EXE : unity.obj treetest.obj errors.obj
+TREETEST.EXE : unity.obj treetest.obj parser.obj errors.obj
 ERRTEST.EXE : unity.obj unitymem.obj errtest.obj
 PARSTEST.EXE : unity.obj unitymem.obj parstest.obj errors.obj
 

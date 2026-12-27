@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
@@ -20,6 +21,12 @@ static int add_error(MkTree *tree, int code, ...)
         int code;
         const char *format;
     } formats[] = {
+        { MKTREE_ERR_INVALID_ARGUMENT, "%s" },
+        { MKTREE_ERR_INVALID_PATH, "%.260s: invalid path" },
+        { MKTREE_ERR_ALREADY_EXISTS, "%s" },
+        { MKTREE_ERR_NOT_FOUND, "%s: not found" },
+        { MKTREE_ERR_ACCESS_DENIED, "%s: access denied" },
+        { MKTREE_ERR_NOMEM, "%s: out of memory" },
         { MKTREE_ERR_INVALID_TEMPLATE, "%s:%lu: %s" },
         { MKTREE_ERR_READ, "%s: %s" },
         { MKTREE_ERR_REMOVE, "%s: %s" },
@@ -64,6 +71,44 @@ static int add_error(MkTree *tree, int code, ...)
     return code;
 }
 
+/* Explain missing input or an empty path on an allocated handle. */
+int argument_error(MkTree *tree)
+{
+    return add_error(tree, MKTREE_ERR_INVALID_ARGUMENT,
+        "Expected a template path and a nonempty or NULL destination");
+}
+
+/* Limit the displayed input to keep diagnostics bounded on DOS. */
+int path_error(MkTree *tree, const char *path)
+{
+    return add_error(tree, MKTREE_ERR_INVALID_PATH, path);
+}
+
+/* Report exhaustion of the automatic name candidates. */
+int collision_error(MkTree *tree)
+{
+    return add_error(tree, MKTREE_ERR_ALREADY_EXISTS,
+        "No unused destination name found");
+}
+
+/* Report allocation failure during template preparation. */
+int memory_error(MkTree *tree)
+{
+    return add_error(tree, MKTREE_ERR_NOMEM, tree->template_path);
+}
+
+/* Map template open errors to public results and retain the path. */
+int open_error(MkTree *tree, int error)
+{
+    if (error == ENOENT)
+        return add_error(tree, MKTREE_ERR_NOT_FOUND, tree->template_path);
+    if (error == EACCES)
+        return add_error(tree, MKTREE_ERR_ACCESS_DENIED, tree->template_path);
+    if (error == ENOMEM)
+        return memory_error(tree);
+    return source_error(tree, tree->template_path, error);
+}
+
 /* Identify the template and line containing an invalid record. */
 int record_error(MkTree *tree, unsigned long line, const char *reason)
 {
@@ -71,7 +116,7 @@ int record_error(MkTree *tree, unsigned long line, const char *reason)
         tree->template_path, line, reason);
 }
 
-/* Report a copy source that could not be opened. */
+/* Report an input or destination lookup failure. */
 int source_error(MkTree *tree, const char *path, int error)
 {
     return add_error(tree, MKTREE_ERR_READ, path, strerror(error));

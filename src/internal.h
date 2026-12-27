@@ -30,6 +30,8 @@ struct entry {
 };
 
 struct MkTree {
+    int prepared;
+    int automatic;
     struct entry *head;
     struct entry *tail;
     char template_path[_MAX_PATH];
@@ -44,6 +46,11 @@ void free_entries(MkTree *tree);
 int process_tree(MkTree *tree, int deleting);
 
 /* Record diagnostics with arguments appropriate to each error code. */
+int argument_error(MkTree *tree);
+int path_error(MkTree *tree, const char *path);
+int collision_error(MkTree *tree);
+int memory_error(MkTree *tree);
+int open_error(MkTree *tree, int error);
 int record_error(MkTree *tree, unsigned long line, const char *reason);
 int source_error(MkTree *tree, const char *path, int error);
 int removal_error(MkTree *tree, const char *path, int error);

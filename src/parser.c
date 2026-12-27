@@ -357,10 +357,8 @@ static int append_entry(MkTree *tree, const struct entry *item)
     size_t bytes = item->data ? (size_t)item->count : 0;
     struct entry *entry = malloc(sizeof(*entry) + size + bytes);
 
-    if (!entry) {
-        record_error(tree, item->line, "out of memory");
-        return MKTREE_ERR_NOMEM;
-    }
+    if (!entry)
+        return memory_error(tree);
     *entry = *item;
     entry->path = (char *)(entry + 1);
     memcpy(entry->path, item->path, size);
@@ -480,9 +478,10 @@ int parse_template(MkTree *tree, FILE *input)
         return record_error(tree, 0, "template inside destination");
     while ((result = read_record(input, line, sizeof(line))) != 0) {
         ++number;
+        if (result < 0 && ferror(input))
+            return source_error(tree, tree->template_path, errno);
         if (result < 0)
-            return record_error(tree, number, ferror(input) ?
-                "template read failed" : "invalid or overlong line");
+            return record_error(tree, number, "invalid or overlong line");
         if (*line) {
             result = parse_record(tree, line, number, &directory);
             if (result)

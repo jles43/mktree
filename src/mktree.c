@@ -10,6 +10,103 @@
 
 #include "internal.h"
 
+/* Pick an unused 8.3 name without reserving it or changing rand() state. */
+static int choose_destination(MkTree *tree)
+{
+    struct dostime_t now;
+    struct stat info;
+    char name[9];
+    unsigned long seed;
+    unsigned i;
+
+    _dos_gettime(&now);
+    seed = ((now.hour * 60UL + now.minute) * 60 + now.second) * 100
+        + now.hsecond;
+    for (i = 0; i < 256; ++i) {
+        sprintf(name, "MT%06lX", seed + i);
+        if (!_fullpath(tree->destination, name, _MAX_PATH))
+            return path_error(tree, name);
+        if (stat(tree->destination, &info) == 0)
+            continue;
+        if (errno == ENOENT)
+            return MKTREE_OK;
+        return source_error(tree, tree->destination, errno);
+    }
+    return collision_error(tree);
+}
+
+/* Parse an absolute template path. Close it even after a parse error. */
+static int load_template(MkTree *tree)
+{
+    FILE *input = fopen(tree->template_path, "rb");
+    int rc;
+
+    if (!input)
+        return open_error(tree, errno);
+    rc = parse_template(tree, input);
+    if (fclose(input) != 0 && !rc)
+        return source_error(tree, tree->template_path, errno);
+    return rc;
+}
+
+/* Fix both paths and load records. Leave partial state for release. */
+static int prepare_tree(MkTree *tree, const char *path, const char *dest)
+{
+    size_t length;
+    int rc;
+
+    if (!path || !*path || (dest && !*dest))
+        return argument_error(tree);
+    if (!_fullpath(tree->template_path, path, _MAX_PATH))
+        return path_error(tree, path);
+    if (!dest) {
+        tree->automatic = 1;
+        rc = choose_destination(tree);
+        if (rc)
+            return rc;
+    } else if (!_fullpath(tree->destination, dest, _MAX_PATH)) {
+        return path_error(tree, dest);
+    }
+    length = strlen(tree->destination);
+    while (length > 3 && tree->destination[length - 1] == '\\')
+        tree->destination[--length] = 0;
+    return load_template(tree);
+}
+
+/* Return an owned handle even on preparation errors, if allocated. */
+int mktree_create(
+    MkTree **tree,
+    const char *template_path,
+    const char *destination)
+{
+    int rc;
+
+    if (!tree)
+        return MKTREE_ERR_INVALID_ARGUMENT;
+    *tree = calloc(1, sizeof(MkTree));
+    if (!*tree)
+        return MKTREE_ERR_NOMEM;
+    rc = prepare_tree(*tree, template_path, destination);
+    (*tree)->prepared = rc == MKTREE_OK;
+    return rc;
+}
+
+/* Borrow the absolute destination only after successful preparation. */
+const char *mktree_path(const MkTree *tree)
+{
+    return tree && tree->prepared ? tree->destination : NULL;
+}
+
+/* Free all owned memory, including partial records. NULL is harmless. */
+void mktree_release(MkTree *tree)
+{
+    if (!tree)
+        return;
+    free_entries(tree);
+    mktree_reset_errors(tree);
+    free(tree);
+}
+
 /* Write a repeatable byte sequence. Return zero on write failure. */
 static int write_random(FILE *file, unsigned long count, unsigned long seed)
 {

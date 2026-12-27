@@ -42,11 +42,8 @@ static int apply_tree(MkTree *tree, int deleting)
 /* Run MKTREE [/d] template directory. Return zero on success. */
 int main(int argc, char **argv)
 {
-    FILE *input;
-    MkTree tree = { 0 };
-    char *destination = tree.destination;
-    char *template_path = tree.template_path;
-    int status = 1;
+    MkTree *tree;
+    int status;
     int deleting = argc == 4 && stricmp(argv[1], "/d") == 0;
 
     if (argc != 3 && !deleting) {
@@ -57,31 +54,14 @@ int main(int argc, char **argv)
     if (deleting)
         ++argv;
 
-    if (_fullpath(template_path, argv[1], sizeof(tree.template_path)) == NULL) {
-        perror(argv[1]);
-        return 1;
-    }
-    input = fopen(template_path, "rb");
-    if (input == NULL) {
-        perror(argv[1]);
-        return 1;
-    }
-    if (!_fullpath(destination, argv[2], sizeof(tree.destination))) {
-        perror(argv[2]);
-    } else {
-        status = parse_template(&tree, input);
-    }
-    if (fclose(input) != 0) {
-        perror(argv[1]);
-        status = 1;
-    }
-    if (status == 0) {
-        status = apply_tree(&tree, deleting);
-    }
-    mktree_print_errors(&tree, stderr);
+    status = mktree_create(&tree, argv[1], argv[2]);
+    if (status == MKTREE_ERR_NOMEM && !mktree_has_errors(tree))
+        fputs("Out of memory\n", stderr);
+    if (!status)
+        status = apply_tree(tree, deleting);
+    mktree_print_errors(tree, stderr);
     if (deleting && !status)
-        status = remove_root(destination);
-    free_entries(&tree);
-    mktree_reset_errors(&tree);
+        status = remove_root(mktree_path(tree));
+    mktree_release(tree);
     return status != 0;
 }
