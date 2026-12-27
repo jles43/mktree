@@ -29,6 +29,7 @@ struct entry {
     unsigned long seed;
     uint32_t size;
     uint32_t crc32;
+    uint8_t found;          /* Per-scan match status used by verify. */
 };
 
 enum tree_state {
@@ -53,6 +54,12 @@ void free_entries(MkTree *tree);
 /* Update a finalized CRC, starting with zero for an empty stream. */
 uint32_t crc32_update(uint32_t crc, const void *data, size_t length);
 
+/* Search callbacks return nonzero to continue the current level. */
+struct find_t;
+typedef int (*fs_visitor)(void *context, const char *path,
+    const struct find_t *item);
+int fs_scan(MkTree *tree, const char *dir, fs_visitor visit, void *context);
+
 /* Destination operations, shared by writing and removal. */
 int fs_prepare(MkTree *tree, MkTreeWriteMode mode);
 int fs_finish(MkTree *tree);
@@ -60,6 +67,14 @@ int delete_entry(const struct entry *entry);
 int fs_delete(const char *path, int directory);
 
 /* Record diagnostics with arguments appropriate to each error code. */
+int missing_error(MkTree *tree, const char *path);
+int extra_error(MkTree *tree, const char *path, int directory);
+int type_error(MkTree *tree, const struct entry *entry);
+int size_error(MkTree *tree, const struct entry *entry, unsigned long actual);
+int crc_error(MkTree *tree, const struct entry *entry, uint32_t actual);
+int attributes_error(MkTree *tree, const struct entry *entry, unsigned actual);
+int date_error(MkTree *tree, const struct entry *entry, uint16_t actual);
+int time_error(MkTree *tree, const struct entry *entry, uint16_t actual);
 int state_error(MkTree *tree);
 int mode_error(MkTree *tree);
 int exists_error(MkTree *tree);

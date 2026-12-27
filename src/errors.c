@@ -1,3 +1,4 @@
+#include <dos.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -23,7 +24,7 @@ static int add_error(MkTree *tree, int code, ...)
     } formats[] = {
         { MKTREE_ERR_INVALID_STATE, "%s: invalid tree state" },
         { MKTREE_ERR_NOT_EMPTY, "%s: destination is not empty" },
-        { MKTREE_ERR_UNEXPECTED_ENTRY, "%s: unexpected entry" },
+        { MKTREE_ERR_UNEXPECTED_ENTRY, "%s: unexpected %s" },
         { MKTREE_ERR_INVALID_ARGUMENT, "%s" },
         { MKTREE_ERR_INVALID_PATH, "%.260s: invalid path" },
         { MKTREE_ERR_ALREADY_EXISTS, "%s: already exists" },
@@ -34,8 +35,13 @@ static int add_error(MkTree *tree, int code, ...)
         { MKTREE_ERR_READ, "%s: %s" },
         { MKTREE_ERR_REMOVE, "%s: %s" },
         { MKTREE_ERR_WRITE, "%s:%lu: %s: %s" },
-        { MKTREE_ERR_ATTRIBUTES,
-            "%s:%lu: cannot set hidden attribute on %s (DOS error %u)" }
+        { MKTREE_ERR_ATTRIBUTES, "%s:%s" },
+        { MKTREE_ERR_TYPE, "%s: expected %s, found %s" },
+        { MKTREE_ERR_SIZE, "%s: size mismatch (expected %lu, found %lu)" },
+        { MKTREE_ERR_CRC,
+            "%s: CRC32 mismatch (expected %08lX, found %08lX)" },
+        { MKTREE_ERR_DATE, "%s: date mismatch (expected %s, found %s)" },
+        { MKTREE_ERR_TIME, "%s: time mismatch (expected %s, found %s)" }
     };
     struct MkTreeError *entry;
     const char *format;
@@ -96,7 +102,7 @@ int exists_error(MkTree *tree)
 int contents_error(MkTree *tree, const char *path, int removing)
 {
     if (removing)
-        return add_error(tree, MKTREE_ERR_UNEXPECTED_ENTRY, path);
+        return add_error(tree, MKTREE_ERR_UNEXPECTED_ENTRY, path, "entry");
     return add_error(tree, MKTREE_ERR_NOT_EMPTY, path);
 }
 
@@ -172,12 +178,115 @@ int directory_error(MkTree *tree, unsigned long line,
         tree->template_path, line, path, strerror(error));
 }
 
-/* Keep the DOS error number returned by the attribute operation. */
+/* Keep the unsigned DOS error number separate from errno. */
 int hidden_error(MkTree *tree, unsigned long line,
     const char *path, unsigned error)
 {
+    char message[_MAX_PATH + 96];
+
+    snprintf(message, sizeof(message),
+        "%lu: cannot set hidden attribute on %s (DOS error %u)",
+        line, path, error);
     return add_error(tree, MKTREE_ERR_ATTRIBUTES,
-        tree->template_path, line, path, error);
+        tree->template_path, message);
+}
+
+/* Report a missing entry only after a complete scan of its parent. */
+int missing_error(MkTree *tree, const char *path)
+{
+    return add_error(tree, MKTREE_ERR_NOT_FOUND, path);
+}
+
+/* Identify the unexpected child without scanning its descendants. */
+int extra_error(MkTree *tree, const char *path, int directory)
+{
+    return add_error(tree, MKTREE_ERR_UNEXPECTED_ENTRY, path,
+        directory ? "directory" : "file");
+}
+
+/* Report a file in place of a directory or vice versa. */
+int type_error(MkTree *tree, const struct entry *entry)
+{
+    int dir = entry->kind == DIRECTORY_ENTRY;
+
+    return add_error(tree, MKTREE_ERR_TYPE, entry->path,
+        dir ? "directory" : "file", dir ? "file" : "directory");
+}
+
+/* Match unsigned long format arguments on 16- and 32-bit targets. */
+int size_error(MkTree *tree, const struct entry *entry, unsigned long actual)
+{
+    return add_error(tree, MKTREE_ERR_SIZE, entry->path,
+        (unsigned long)entry->size, actual);
+}
+
+/* Print both CRCs with all eight hexadecimal digits. */
+int crc_error(MkTree *tree, const struct entry *entry, uint32_t actual)
+{
+    return add_error(tree, MKTREE_ERR_CRC, entry->path,
+        (unsigned long)entry->crc32, (unsigned long)actual);
+}
+
+/* Show DOS attribute bits in a stable order, using a dash for none. */
+static void attribute_text(char *out, unsigned bits)
+{
+    char *p = out;
+
+    if (bits & _A_HIDDEN)
+        *p++ = 'H';
+    if (bits & _A_SYSTEM)
+        *p++ = 'S';
+    if (bits & _A_RDONLY)
+        *p++ = 'R';
+    if (p == out)
+        *p++ = '-';
+    *p = 0;
+}
+
+/* Describe requested bits and actual attributes of the same entry. */
+int attributes_error(MkTree *tree, const struct entry *entry, unsigned actual)
+{
+    char wanted[4], found[4], message[80];
+
+    attribute_text(wanted, entry->props.attributes);
+    attribute_text(found, actual);
+    snprintf(message, sizeof(message),
+        " attributes mismatch (expected %s, found %s)", wanted, found);
+    return add_error(tree, MKTREE_ERR_ATTRIBUTES, entry->path, message);
+}
+
+/* Decode the packed DOS date into an ISO calendar date. */
+static void date_text(char *out, unsigned date)
+{
+    sprintf(out, "%04u-%02u-%02u", 1980U + (date >> 9),
+        (date >> 5) & 15U, date & 31U);
+}
+
+/* Decode the packed DOS clock, including two-second ticks. */
+static void time_text(char *out, unsigned time)
+{
+    sprintf(out, "%02u:%02u:%02u", time >> 11,
+        (time >> 5) & 63U, (time & 31U) * 2U);
+}
+
+/* Report the requested and observed DOS dates. */
+int date_error(MkTree *tree, const struct entry *entry, uint16_t actual)
+{
+    char wanted[11], found[11];
+
+    date_text(wanted, entry->props.date);
+    date_text(found, actual);
+    return add_error(tree, MKTREE_ERR_DATE, entry->path, wanted, found);
+}
+
+/* Report the requested and observed DOS times. */
+int time_error(MkTree *tree, const struct entry *entry, uint16_t actual)
+{
+    char wanted[9], found[9];
+
+    time_text(wanted, entry->props.time);
+    time_text(found, actual);
+    return add_error(tree, MKTREE_ERR_TIME, entry->path, wanted, found);
 }
 
 /* Return nonzero if the handle has accumulated messages. */

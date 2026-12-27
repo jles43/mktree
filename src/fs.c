@@ -67,46 +67,74 @@ static int safe_destination(const char *path)
     return strnicmp(path, cwd, n) || (cwd[n] && cwd[n] != '\\');
 }
 
-/* Find one child, closing the search before changing the directory.
- * Append its name to path. An unchanged path means an empty directory.
+/* Enumerate one level, including protected entries. The visitor borrows
+ * the path and metadata until it returns, and returns zero to stop.
+ * Close every successful search, including on early termination.
  */
-static int first_child(MkTree *tree, char *path, int *directory)
+int fs_scan(MkTree *tree, const char *dir, fs_visitor visit, void *context)
 {
     struct find_t item;
-    size_t n = strlen(path);
+    char path[_MAX_PATH];
+    size_t n = strlen(dir);
     unsigned error;
     unsigned closed;
+    int rc = MKTREE_OK;
 #ifdef __OS2__
     static const char pattern[] = "\\*";
 #else
     static const char pattern[] = "\\*.*";
 #endif
 
-    if (n + sizeof(pattern) > _MAX_PATH)
-        return path_error(tree, path);
+    if (n + sizeof(pattern) > sizeof(path))
+        return path_error(tree, dir);
+    memcpy(path, dir, n);
     strcpy(path + n, pattern);
     error = _dos_findfirst(path, SEARCH_ATTR, &item);
-    path[n] = 0;
     if (error == 2 || error == 18)
         return MKTREE_OK;
     if (error)
-        return source_error(tree, path, errno);
-    while (!strcmp(item.name, ".") || !strcmp(item.name, "..")) {
-        error = _dos_findnext(&item);
-        if (error)
+        return source_error(tree, dir, errno);
+    do {
+        if (!strcmp(item.name, ".") || !strcmp(item.name, ".."))
+            continue;
+        if (n + 1 + strlen(item.name) >= sizeof(path)) {
+            rc = path_error(tree, dir);
             break;
-    }
+        }
+        strcpy(path + n + 1, item.name);
+        if (!visit(context, path, &item))
+            break;
+    } while ((error = _dos_findnext(&item)) == 0);
     closed = _dos_findclose(&item);
-    if (closed || (error && error != 18))
-        return source_error(tree, path, EIO);
-    if (error)
-        return MKTREE_OK;
-    if (n + 1 + strlen(item.name) >= _MAX_PATH)
-        return path_error(tree, path);
-    path[n] = '\\';
-    strcpy(path + n + 1, item.name);
-    *directory = (item.attrib & _A_SUBDIR) != 0;
-    return MKTREE_OK;
+    if (!rc && (closed || (error && error != 18)))
+        return source_error(tree, dir, EIO);
+    return rc;
+}
+
+struct child_result {
+    char *path;
+    int *directory;
+};
+
+/* Save the first child and stop the search before any deletion. */
+static int take_child(void *context, const char *path,
+    const struct find_t *item)
+{
+    struct child_result *result = context;
+
+    strcpy(result->path, path);
+    *result->directory = (item->attrib & _A_SUBDIR) != 0;
+    return 0;
+}
+
+/* Append one child to path. An unchanged path means an empty directory. */
+static int first_child(MkTree *tree, char *path, int *directory)
+{
+    struct child_result result;
+
+    result.path = path;
+    result.directory = directory;
+    return fs_scan(tree, path, take_child, &result);
 }
 
 /* Leave the first unlisted child intact and include it in diagnostics. */

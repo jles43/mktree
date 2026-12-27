@@ -111,8 +111,11 @@ const char *mktree_path(const MkTree *tree);
 int mktree_write(MkTree *tree, MkTreeWriteMode mode);
 
 /*
- * Verify a tree written successfully by this handle. Stop at the first
- * missing, unexpected or mismatched entry, including root-level entries.
+ * Verify a successfully written tree without changing its state.
+ * Accumulate all observed differences and return the first error.
+ * Finish each directory before descending into matching directories.
+ * Report a missing, extra or mistyped branch once. Never infer missing
+ * children from an incomplete search. Skip CRC on size or read errors.
  * Check types, file sizes and CRC-32 without reopening copy sources.
  * Check only requested attribute bits and explicit date and time fields.
  * Ignore hidden and system attributes on Linux. Use DOS time resolution

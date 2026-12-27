@@ -41,6 +41,19 @@ missing entries and preserves extra files. Leftover entries or a failed
 deletion disable further writes and removals on that handle. Successful
 removal keeps an explicit root and deletes an automatic root.
 
+## Verification
+
+Call `mktree_verify()` after a successful write. It returns the first
+error of this call and appends all observed differences to the error
+list. Verification leaves the handle ready for another check or removal.
+
+Each directory is checked before its children. Missing, unexpected and
+mistyped branches produce one report each. An interrupted scan retains
+earlier findings and skips the rest of that branch. Sibling directories
+are still checked. Only explicitly requested attribute bits, dates and
+times are compared. A different file size skips the CRC check. The
+original template and copy sources are never reopened.
+
 ## Functional tests
 
 From the project root on DOS or OS/2, run `wmake TARGET=DOS test` or

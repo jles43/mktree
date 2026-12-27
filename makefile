@@ -96,6 +96,7 @@ unittest : .SYMBOLIC dirs PARSTEST.EXE ERRTEST.EXE TREETEST.EXE
 	$(Q)$(OUT)TREETEST.EXE
 !endif
 
+verify.obj : verify.c internal.h mktree.h makefile
 fs.obj : fs.c internal.h mktree.h makefile
 crc32.obj : crc32.c internal.h mktree.h makefile
 main.obj : main.c internal.h mktree.h makefile
@@ -103,7 +104,8 @@ mktree.obj : mktree.c internal.h mktree.h makefile
 parser.obj : parser.c internal.h mktree.h makefile
 errors.obj : errors.c internal.h mktree.h makefile
 
-MKTREE.EXE : main.obj mktree.obj parser.obj errors.obj fs.obj crc32.obj
+MKTREE.EXE : main.obj mktree.obj parser.obj errors.obj fs.obj crc32.obj &
+             verify.obj
 
 functest.obj : tests$(SEP)functest.c makefile
 	$(Q)$(CC) $(CFLAGS) -fo=$(OBJ)$^&.obj $[@
