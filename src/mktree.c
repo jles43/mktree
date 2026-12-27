@@ -49,6 +49,26 @@ static int load_template(MkTree *tree)
     return rc;
 }
 
+/* Strip trailing separators before OS/2 resolves an absent directory.
+ * Preserve the separator in a drive root or current-drive root.
+ */
+static int resolve_destination(MkTree *tree, const char *dest)
+{
+    char path[_MAX_PATH];
+    size_t minimum = dest[1] == ':' ? 3 : 1;
+    size_t length = strlen(dest);
+
+    while (length > minimum && strchr("\\/", dest[length - 1]))
+        --length;
+    if (length >= sizeof(path))
+        return path_error(tree, dest);
+    memcpy(path, dest, length);
+    path[length] = 0;
+    if (!_fullpath(tree->destination, path, _MAX_PATH))
+        return path_error(tree, dest);
+    return MKTREE_OK;
+}
+
 /* Fix both paths and load records. Leave partial state for release. */
 static int prepare_tree(MkTree *tree, const char *path, const char *dest)
 {
@@ -62,11 +82,11 @@ static int prepare_tree(MkTree *tree, const char *path, const char *dest)
     if (!dest) {
         tree->automatic = 1;
         rc = choose_destination(tree);
-        if (rc)
-            return rc;
-    } else if (!_fullpath(tree->destination, dest, _MAX_PATH)) {
-        return path_error(tree, dest);
+    } else {
+        rc = resolve_destination(tree, dest);
     }
+    if (rc)
+        return rc;
     length = strlen(tree->destination);
     while (length > 3 && tree->destination[length - 1] == '\\')
         tree->destination[--length] = 0;

@@ -35,7 +35,7 @@ static unsigned test_setattr(const char *path, unsigned attr)
 enum fault {
     NONE, WRITE_FAIL, CLOCK_FAIL, READ_TIME_FAIL, SET_TIME_FAIL,
     STREAM_FAIL, CLOSE_FAIL, ALLOC_FAIL, BAD_INPUT, BAD_DEST,
-    LOOKUP_FAIL, OCCUPIED
+    LOOKUP_FAIL, OCCUPIED, FINAL_SEPARATOR
 };
 static enum fault fault;
 
@@ -64,9 +64,16 @@ static char *test_path(char *out, const char *path, size_t size)
 {
     int input = !strcmp(path, SOURCE);
 
+    /* Model OS/2 rejecting a missing directory with a final separator. */
+    if (!strcmp(path, DIR_PATH "\\") || !strcmp(path, DIR_PATH "/"))
+        return NULL;
     if (fault == (input ? BAD_INPUT : BAD_DEST))
         return NULL;
-    return _fullpath(out, path, size);
+    if (!_fullpath(out, path, size))
+        return NULL;
+    if (!input && fault == FINAL_SEPARATOR && strlen(out) + 1 < size)
+        strcat(out, "\\");
+    return out;
 }
 
 /* Simulate exhausted names or a failed directory lookup. */
@@ -430,10 +437,13 @@ static void expect_failure(const char *path, const char *dest, int code)
 static void prepare_file(void)
 {
     char path[_MAX_PATH];
+    int rc;
 
     template_file("D DATA\nF A copy MISS.BIN\n");
-    TEST_ASSERT_EQUAL_INT(MKTREE_OK,
-        mktree_create(&handle, SOURCE, DIR_PATH "\\"));
+    rc = mktree_create(&handle, SOURCE, DIR_PATH "\\");
+    if (rc)
+        mktree_print_errors(handle, stdout);
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK, rc);
     TEST_ASSERT_EQUAL_INT(0, unlink(SOURCE));
     TEST_ASSERT_FALSE(handle->automatic);
     TEST_ASSERT_FALSE(mktree_has_errors(handle));
@@ -449,10 +459,16 @@ static void prepare_file(void)
 /* Release must preserve existing destinations and their contents. */
 static void release_existing(void)
 {
+    char expected[_MAX_PATH];
+
     template_file("D DATA\n");
     TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
     TEST_ASSERT_NULL(create_file(&tree, &file));
-    TEST_ASSERT_EQUAL_INT(MKTREE_OK, mktree_create(&handle, SOURCE, DIR_PATH));
+    fault = FINAL_SEPARATOR;
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK,
+        mktree_create(&handle, SOURCE, DIR_PATH "/"));
+    TEST_ASSERT_NOT_NULL(_fullpath(expected, DIR_PATH, sizeof(expected)));
+    TEST_ASSERT_EQUAL_STRING(expected, mktree_path(handle));
     mktree_release(handle);
     handle = NULL;
     check_bytes((const unsigned char *)"test", 4);
@@ -516,6 +532,11 @@ static void constructor_errors(void)
 /* A failed lookup must never be treated as an unused name. */
 static void destination_errors(void)
 {
+    char long_path[_MAX_PATH + 1];
+
+    memset(long_path, 'A', sizeof(long_path) - 1);
+    long_path[sizeof(long_path) - 1] = 0;
+    expect_failure(SOURCE, long_path, MKTREE_ERR_INVALID_PATH);
     fault = BAD_INPUT;
     expect_failure(SOURCE, DIR_PATH, MKTREE_ERR_INVALID_PATH);
     fault = BAD_DEST;
