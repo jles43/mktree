@@ -24,3 +24,8 @@ functional tests do not require it. Run `wmake TARGET=DOS unity` or
 `wmake TARGET=OS2 unity` to build Unity separately. The first build
 initializes the submodule if needed. For offline builds, run
 `git submodule update --init -- tests/unity` before going offline.
+
+Run `wmake TARGET=DOS unittest` or `wmake TARGET=OS2 unittest` on the
+target system. On Linux these commands cross-compile the tests. Run
+`PARSTEST.EXE` from the target build directory to test the parser.
+The suite uses Unity Memory to detect leaks and inject allocation failures.

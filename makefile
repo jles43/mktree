@@ -41,6 +41,8 @@ UNITY_DIR = tests$(SEP)unity
 UNITY = $(UNITY_DIR)$(SEP)src$(SEP)
 UNITY_HEADERS = $(UNITY)unity.h $(UNITY)unity_internals.h
 UNITY_FLAGS = -dUNITY_EXCLUDE_FLOAT
+MEMORY = $(UNITY_DIR)$(SEP)extras$(SEP)memory$(SEP)src$(SEP)
+TEST_FLAGS = $(UNITY_FLAGS) -i=src -i=$(UNITY) -i=$(MEMORY)
 
 .c : src
 .h : src
@@ -64,6 +66,23 @@ $(UNITY)unity.c :
 unity.obj : $(UNITY)unity.c $(UNITY_HEADERS) makefile
 	$(Q)$(CC) $(CFLAGS) $(UNITY_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
+unitymem.obj : $(MEMORY)unity_memory.c $(MEMORY)unity_memory.h &
+               $(UNITY_HEADERS) makefile
+	$(Q)$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
+
+parstest.obj : tests$(SEP)parstest.c parser.c internal.h mktree.h &
+               $(UNITY_HEADERS) $(MEMORY)unity_memory.h makefile
+	$(Q)$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
+
+PARSTEST.EXE : unity.obj unitymem.obj parstest.obj errors.obj
+
+unittest : .SYMBOLIC dirs PARSTEST.EXE
+!ifdef __UNIX__
+	$(Q)echo Run $(OUT)PARSTEST.EXE on $(TARGET).
+!else
+	$(Q)$(OUT)PARSTEST.EXE
+!endif
+
 main.obj : main.c internal.h mktree.h makefile
 mktree.obj : mktree.c internal.h mktree.h makefile
 parser.obj : parser.c internal.h mktree.h makefile
@@ -85,7 +104,7 @@ test : .SYMBOLIC functest
 	$(Q)$(OUT)FUNCTEST.EXE
 !endif
 
-MKTREE.EXE FUNCTEST.EXE :
+MKTREE.EXE FUNCTEST.EXE PARSTEST.EXE :
 	$(Q)$(LINKER) @<<
 option quiet
 system $(LINK_SYSTEM)
@@ -100,8 +119,10 @@ file { $< }
 clean : .SYMBOLIC
 !ifdef __UNIX__
 	$(Q)rm -f $(OBJ)*.obj $(OUT)MKTREE.EXE $(OUT)FUNCTEST.EXE
+	$(Q)rm -f $(OUT)PARSTEST.EXE
 !else
 	$(Q)if exist $(OBJ)*.obj del $(OBJ)*.obj
 	$(Q)if exist $(OUT)MKTREE.EXE del $(OUT)MKTREE.EXE
 	$(Q)if exist $(OUT)FUNCTEST.EXE del $(OUT)FUNCTEST.EXE
+	$(Q)if exist $(OUT)PARSTEST.EXE del $(OUT)PARSTEST.EXE
 !endif
