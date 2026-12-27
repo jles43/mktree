@@ -5,6 +5,20 @@ Originally written by Jauhen Leskavetz for FILECAT. See LICENSE for GPL v3.
 
 Build with Open Watcom 1.9 using `wmake TARGET=DOS` or `wmake TARGET=OS2`.
 
+## Static library
+
+Include `src/mktree.h` and link the library matching your program.
+
+- `wmake TARGET=OS2 lib` builds `build/os2/mktree.lib` (32-bit flat).
+  OS/2 ignores `MODEL`.
+- `wmake TARGET=DOS lib` builds `build/dos/mktreec.lib` (compact).
+- `wmake TARGET=DOS MODEL=l lib` builds `build/dos/mktreel.lib` (large).
+  The suffix is `s` (small), `m` (medium), `c` (compact), `l` (large)
+  or `h` (huge). `MODEL=c` is the default.
+
+Only the DOS `lib` target selects a memory model. The DOS command-line
+tool and tests always use compact.
+
 ## Template input
 
 Each record may contain up to 4095 bytes. CR, LF, CRLF and LFCR delimit
