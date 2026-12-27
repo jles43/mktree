@@ -51,9 +51,12 @@ dirs : .SYMBOLIC
 	$(Q)if not exist $(OUTDIR) mkdir $(OUTDIR)
 	$(Q)if not exist $(OBJDIR) mkdir $(OBJDIR)
 
-mktree.obj : mktree.c makefile
+main.obj : main.c internal.h mktree.h makefile
+mktree.obj : mktree.c internal.h mktree.h makefile
+parser.obj : parser.c internal.h mktree.h makefile
+errors.obj : errors.c internal.h mktree.h makefile
 
-MKTREE.EXE : mktree.obj
+MKTREE.EXE : main.obj mktree.obj parser.obj errors.obj
 
 functest.obj : tests$(SEP)functest.c makefile
 	$(Q)$(CC) $(CFLAGS) -fo=$(OBJ)$^&.obj $[@

@@ -1,0 +1,55 @@
+#ifndef MKTREE_INTERNAL_H_INCLUDED
+#define MKTREE_INTERNAL_H_INCLUDED
+
+#include <stdlib.h>
+#include <stdint.h>
+#include "mktree.h"
+
+enum entry_kind {
+    DIRECTORY_ENTRY, TEXT_FILE, HEX_FILE, RANDOM_FILE, COPY_FILE
+};
+
+struct file_properties {
+    uint16_t attributes;
+    uint16_t date;
+    uint16_t time;
+    int has_time;
+};
+
+/* Payload is decoded text, raw bytes or an absolute copy source path. */
+struct entry {
+    struct entry *next;
+    struct entry *prev;
+    char *path;
+    char *data;
+    enum entry_kind kind;
+    struct file_properties props;
+    unsigned long line;
+    unsigned long count;
+    unsigned long seed;
+};
+
+struct MkTree {
+    struct entry *head;
+    struct entry *tail;
+    char template_path[_MAX_PATH];
+    char destination[_MAX_PATH];
+    struct MkTreeError *first;
+    struct MkTreeError *last;
+};
+
+/* Parse first, then traverse the same list in either direction. */
+int parse_template(MkTree *tree, FILE *input);
+void free_entries(MkTree *tree);
+int process_tree(MkTree *tree, int deleting);
+
+/* Record diagnostics with arguments appropriate to each error code. */
+int record_error(MkTree *tree, unsigned long line, const char *reason);
+int source_error(MkTree *tree, const char *path, int error);
+int removal_error(MkTree *tree, const char *path, int error);
+int directory_error(MkTree *tree, unsigned long line,
+    const char *path, int error);
+int hidden_error(MkTree *tree, unsigned long line,
+    const char *path, unsigned error);
+
+#endif

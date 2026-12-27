@@ -1,0 +1,132 @@
+#include <stdarg.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "internal.h"
+
+struct MkTreeError {
+    struct MkTreeError *next;
+    uint16_t code;
+    char message[1];
+};
+
+/*
+ * Append a complete message in one allocation. Preserve the original
+ * result code if even the diagnostic cannot be stored.
+ */
+static int add_error(MkTree *tree, int code, ...)
+{
+    static const struct {
+        int code;
+        const char *format;
+    } formats[] = {
+        { MKTREE_ERR_INVALID_TEMPLATE, "%s:%lu: %s" },
+        { MKTREE_ERR_READ, "%s: %s" },
+        { MKTREE_ERR_REMOVE, "%s: %s" },
+        { MKTREE_ERR_WRITE, "%s:%lu: %s: %s" },
+        { MKTREE_ERR_ATTRIBUTES,
+            "%s:%lu: cannot set hidden attribute on %s (DOS error %u)" }
+    };
+    struct MkTreeError *entry;
+    const char *format;
+    va_list args;
+    unsigned i;
+    int length;
+
+    for (i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i) {
+        if (formats[i].code == code)
+            break;
+    }
+    if (i == sizeof(formats) / sizeof(formats[0]))
+        return code;
+
+    format = formats[i].format;
+    va_start(args, code);
+    length = vsnprintf(NULL, 0, format, args);
+    va_end(args);
+    if (length < 0)
+        return code;
+
+    entry = malloc(sizeof(*entry) + length);
+    if (entry == NULL)
+        return code;
+    va_start(args, code);
+    vsnprintf(entry->message, length + 1U, format, args);
+    va_end(args);
+    entry->code = (uint16_t)code;
+    entry->next = NULL;
+
+    if (tree->last != NULL)
+        tree->last->next = entry;
+    else
+        tree->first = entry;
+    tree->last = entry;
+    return code;
+}
+
+/* Identify the template and line containing an invalid record. */
+int record_error(MkTree *tree, unsigned long line, const char *reason)
+{
+    return add_error(tree, MKTREE_ERR_INVALID_TEMPLATE,
+        tree->template_path, line, reason);
+}
+
+/* Report a copy source that could not be opened. */
+int source_error(MkTree *tree, const char *path, int error)
+{
+    return add_error(tree, MKTREE_ERR_READ, path, strerror(error));
+}
+
+/* Identify an entry left behind during removal. */
+int removal_error(MkTree *tree, const char *path, int error)
+{
+    return add_error(tree, MKTREE_ERR_REMOVE, path, strerror(error));
+}
+
+/* Report a failed mkdir with the originating template line. */
+int directory_error(MkTree *tree, unsigned long line,
+    const char *path, int error)
+{
+    return add_error(tree, MKTREE_ERR_WRITE,
+        tree->template_path, line, path, strerror(error));
+}
+
+/* Keep the DOS error number returned by the attribute operation. */
+int hidden_error(MkTree *tree, unsigned long line,
+    const char *path, unsigned error)
+{
+    return add_error(tree, MKTREE_ERR_ATTRIBUTES,
+        tree->template_path, line, path, error);
+}
+
+/* Return nonzero if the handle has accumulated messages. */
+int mktree_has_errors(const MkTree *tree)
+{
+    return tree != NULL && tree->first != NULL;
+}
+
+/* Print in insertion order without consuming the list. */
+void mktree_print_errors(const MkTree *tree, FILE *stream)
+{
+    const struct MkTreeError *entry;
+
+    if (tree == NULL || stream == NULL)
+        return;
+    for (entry = tree->first; entry != NULL; entry = entry->next)
+        fprintf(stream, "%s\n", entry->message);
+}
+
+/* Release every diagnostic and reset both ends of the list. */
+void mktree_reset_errors(MkTree *tree)
+{
+    struct MkTreeError *entry;
+
+    if (tree == NULL)
+        return;
+    while (tree->first != NULL) {
+        entry = tree->first;
+        tree->first = entry->next;
+        free(entry);
+    }
+    tree->last = NULL;
+}

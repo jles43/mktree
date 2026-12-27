@@ -180,10 +180,34 @@ static void run(const char *fixture, const char *dest, void (*verify)(void))
         printf("PASS %s\n", fixture);
 }
 
+/* A syntax error in the last record must leave no destination behind. */
+static void invalid_template(void)
+{
+    const char *fixture = FIXTURES "invalid.tre";
+    const char *dest = OUT "ftbad";
+    struct stat info;
+    unsigned before = failures;
+    int status;
+
+    printf("Testing %s (expect a syntax error on line 3)\n", fixture);
+    fflush(stdout);
+    if (stat(fixture, &info) != 0) {
+        check(0, fixture, "missing test template");
+        return;
+    }
+    status = spawnl(P_WAIT, PROGRAM, PROGRAM, fixture, dest, (char *)NULL);
+    check(status == 1, fixture, "expected rejection of invalid hex");
+    check(stat(dest, &info) != 0 && errno == ENOENT,
+        dest, "invalid template left a destination");
+    if (before == failures)
+        printf("PASS %s\n", fixture);
+}
+
 int main(void)
 {
     run(FIXTURES "basic.tre", BASIC, basic_tree);
     run(FIXTURES "copy.tre", COPY, copy_tree);
+    invalid_template();
     printf("%u failure(s)\n", failures);
     return failures != 0;
 }

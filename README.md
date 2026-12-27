@@ -12,5 +12,7 @@ From the project root on DOS or OS/2, run `wmake TARGET=DOS test` or
 the same commands build the tests only. Run `build\dos\FUNCTEST.EXE`
 or `build\os2\FUNCTEST.EXE` from the project root on the target system.
 
-The tests use `ftbasic` and `ftcopy` under the target's build directory.
+The tests use `ftbasic`, `ftcopy` and `ftbad` under the target's build directory.
+The invalid template test expects a diagnostic on line 3 and checks that
+the destination was never created.
 If creation fails, the test leaves that destination untouched for inspection.
