@@ -76,7 +76,8 @@ static void preparation_errors(void)
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH, path_error(&tree, "bad"));
     check_last(MKTREE_ERR_INVALID_PATH, "bad: invalid path");
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ALREADY_EXISTS, collision_error(&tree));
-    check_last(MKTREE_ERR_ALREADY_EXISTS, "No unused destination name found");
+    check_last(MKTREE_ERR_ALREADY_EXISTS,
+        "Automatic destination: already exists");
 }
 
 /* Check template open failures independently of file system permissions. */

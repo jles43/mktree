@@ -27,10 +27,16 @@ struct entry {
     unsigned long line;
     unsigned long count;
     unsigned long seed;
+    uint32_t size;
+    uint32_t crc32;
+};
+
+enum tree_state {
+    TREE_INVALID, TREE_PREPARED, TREE_PARTIAL, TREE_WRITTEN, TREE_FAILED
 };
 
 struct MkTree {
-    int prepared;
+    enum tree_state state;
     int automatic;
     struct entry *head;
     struct entry *tail;
@@ -44,9 +50,22 @@ struct MkTree {
 int parse_template(MkTree *tree, FILE *input);
 int parse_string(MkTree *tree, const char *data, const char *base_dir);
 void free_entries(MkTree *tree);
-int process_tree(MkTree *tree, int deleting);
+
+/* Update a finalized CRC, starting with zero for an empty stream. */
+uint32_t crc32_update(uint32_t crc, const void *data, size_t length);
+
+/* Destination operations, shared by writing and removal. */
+int fs_prepare(MkTree *tree, MkTreeWriteMode mode);
+int fs_finish(MkTree *tree);
+int delete_entry(const struct entry *entry);
+int fs_delete(const char *path, int directory);
 
 /* Record diagnostics with arguments appropriate to each error code. */
+int state_error(MkTree *tree);
+int mode_error(MkTree *tree);
+int exists_error(MkTree *tree);
+int contents_error(MkTree *tree, const char *path, int removing);
+int output_error(MkTree *tree, const struct entry *entry, const char *reason);
 int argument_error(MkTree *tree);
 int path_error(MkTree *tree, const char *path);
 int collision_error(MkTree *tree);

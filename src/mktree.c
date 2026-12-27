@@ -106,7 +106,7 @@ int mktree_create(
     if (!_fullpath((*tree)->template_path, template_path, _MAX_PATH))
         return path_error(*tree, template_path);
     rc = load_template(*tree);
-    (*tree)->prepared = rc == MKTREE_OK;
+    (*tree)->state = rc ? TREE_INVALID : TREE_PREPARED;
     return rc;
 }
 
@@ -135,14 +135,14 @@ int mktree_create_from_string(
     if (base[length - 1] != '\\')
         strcpy(base + length, "\\");
     rc = parse_string(*tree, template_data, base);
-    (*tree)->prepared = rc == MKTREE_OK;
+    (*tree)->state = rc ? TREE_INVALID : TREE_PREPARED;
     return rc;
 }
 
 /* Borrow the absolute destination only after successful preparation. */
 const char *mktree_path(const MkTree *tree)
 {
-    return tree && tree->prepared ? tree->destination : NULL;
+    return tree && tree->state != TREE_INVALID ? tree->destination : NULL;
 }
 
 /* Free all owned memory, including partial records. NULL is harmless. */
@@ -155,15 +155,51 @@ void mktree_release(MkTree *tree)
     free(tree);
 }
 
-/* Write a repeatable byte sequence. Return zero on write failure. */
-static int write_random(FILE *file, unsigned long count, unsigned long seed)
+/* Account only for bytes accepted by the binary output stream. */
+static int write_bytes(FILE *out, struct entry *entry,
+    const void *data, size_t length)
 {
-    while (count != 0) {
-        /* Use the high byte of a fixed 32-bit LCG state. */
-        seed = (1664525UL * seed + 1013904223UL) & 0xFFFFFFFFUL;
-        if (fputc((int)(seed >> 24), file) == EOF)
+    if (length > UINT32_MAX - entry->size ||
+        fwrite(data, 1, length, out) != length)
+        return 0;
+    entry->crc32 = crc32_update(entry->crc32, data, length);
+    entry->size += length;
+    return 1;
+}
+
+/* Expand decoded newlines before hashing and writing DOS text. */
+static int write_text(FILE *out, struct entry *entry)
+{
+    const char *start = entry->data;
+    const char *lf;
+
+    while ((lf = strchr(start, '\n')) != NULL) {
+        if (!write_bytes(out, entry, start, lf - start) ||
+            !write_bytes(out, entry, "\r\n", 2))
             return 0;
-        --count;
+        start = lf + 1;
+    }
+    return write_bytes(out, entry, start, strlen(start));
+}
+
+/* Generate repeatable bytes in bounded blocks without changing the seed. */
+static int write_random(FILE *out, struct entry *entry)
+{
+    unsigned char buffer[1024];
+    uint32_t seed = entry->seed;
+    unsigned long left = entry->count;
+    size_t i;
+    size_t n;
+
+    while (left) {
+        n = left > sizeof(buffer) ? sizeof(buffer) : (size_t)left;
+        for (i = 0; i < n; ++i) {
+            seed = 1664525UL * seed + 1013904223UL;
+            buffer[i] = (unsigned char)(seed >> 24);
+        }
+        if (!write_bytes(out, entry, buffer, n))
+            return 0;
+        left -= n;
     }
     return 1;
 }
@@ -182,130 +218,130 @@ static int set_modified_time(const char *path,
 }
 
 /* Copy the entire stream in bounded blocks. Return zero on I/O error. */
-static int copy_bytes(FILE *source, FILE *destination)
+static int copy_bytes(FILE *source, FILE *destination, struct entry *entry)
 {
     unsigned char buffer[1024];
     size_t count;
 
     while ((count = fread(buffer, 1, sizeof(buffer), source)) != 0) {
-        if (fwrite(buffer, 1, count, destination) != count)
+        if (!write_bytes(destination, entry, buffer, count))
             return 0;
     }
     return !ferror(source);
 }
 
-/* Write an already decoded file. Never change its stored properties. */
-static const char *create_file(MkTree *tree, const struct entry *entry)
+/* Write one decoded payload. Report input failures against the source
+ * and output failures against the destination. Both streams are borrowed.
+ */
+static int write_payload(MkTree *tree, struct entry *entry,
+    FILE *source, FILE *file)
 {
-    const char *path = entry->path;
-    struct file_properties props = entry->props;
-    int binary = entry->kind != TEXT_FILE;
-    FILE *source = NULL;
-    FILE *file;
-    int descriptor;
     int ok;
 
-    if (props.has_time && !props.date) {
-        struct dosdate_t today;
+    if (source) {
+        ok = copy_bytes(source, file, entry);
+        if (!ok && ferror(source))
+            return source_error(tree, entry->data, errno);
+    } else if (entry->kind == RANDOM_FILE)
+        ok = write_random(file, entry);
+    else if (entry->kind == HEX_FILE)
+        ok = write_bytes(file, entry, entry->data, (size_t)entry->count);
+    else
+        ok = write_text(file, entry);
+    if (!ok)
+        return output_error(tree, entry,
+            source ? "cannot copy file" : "cannot write file");
+    return MKTREE_OK;
+}
 
+/* Create exclusively. Close the output even after a short write.
+ * Mark the tree partial as soon as the path belongs to this cycle.
+ */
+static int write_file(MkTree *tree, struct entry *entry, FILE *source)
+{
+    FILE *file;
+    int rc;
+    int descriptor = open(entry->path, O_WRONLY | O_CREAT | O_EXCL |
+        O_BINARY, S_IREAD | S_IWRITE);
+
+    if (descriptor < 0)
+        return output_error(tree, entry, strerror(errno));
+    tree->state = TREE_PARTIAL;
+    entry->size = entry->crc32 = 0;
+    file = fdopen(descriptor, "wb");
+    if (!file) {
+        close(descriptor);
+        return output_error(tree, entry, "cannot open file stream");
+    }
+    rc = write_payload(tree, entry, source, file);
+    if (fclose(file) != 0 && !rc)
+        return output_error(tree, entry, "cannot close output file");
+    return rc;
+}
+
+/* Resolve a time-only request for this cycle, preserving the template. */
+static int resolve_date(struct file_properties *props)
+{
+    struct dosdate_t today;
+
+    if (props->has_time && !props->date) {
         _dos_getdate(&today);
         if (today.year < 1980 || today.year > 2107)
-            return "current date is outside the DOS timestamp range";
-        props.date = ((today.year - 1980U) << 9) |
+            return 0;
+        props->date = ((today.year - 1980U) << 9) |
             (today.month << 5) | today.day;
     }
-    if (entry->kind == COPY_FILE) {
-        source = fopen(entry->data, "rb");
-        if (!source) {
-            source_error(tree, entry->data, errno);
-            return "cannot open copy source";
-        }
-        if (!props.has_time) {
-            unsigned date, time;
+    return 1;
+}
 
-            if (_dos_getftime(fileno(source), &date, &time) != 0) {
-                fclose(source);
-                return "cannot read copy source modification time";
-            }
-            props.date = date;
-            props.time = time;
-            props.has_time = 1;
-        }
-    }
+/* Reopen a checked source for copying. Inherit its modification time
+ * unless specified, and always close the source before returning.
+ */
+static int write_copy(MkTree *tree, struct entry *entry,
+    struct file_properties *props)
+{
+    FILE *source = fopen(entry->data, "rb");
+    unsigned date, time;
+    int rc;
 
-    descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL |
-                      (binary ? O_BINARY : O_TEXT), S_IREAD | S_IWRITE);
-    if (descriptor < 0) {
-        int error_code = errno;
-        if (source != NULL)
+    if (!source)
+        return source_error(tree, entry->data, errno);
+    if (!props->has_time) {
+        if (_dos_getftime(fileno(source), &date, &time)) {
             fclose(source);
-        return strerror(error_code);
+            return source_error(tree, entry->data, EIO);
+        }
+        props->date = date;
+        props->time = time;
+        props->has_time = 1;
     }
-    file = fdopen(descriptor, binary ? "wb" : "wt");
-    if (file == NULL) {
-        close(descriptor);
-        if (source != NULL)
-            fclose(source);
-        return "cannot open file stream";
-    }
-    if (source != NULL) {
-        ok = copy_bytes(source, file);
-        if (fclose(source) != 0)
-            ok = 0;
-    } else if (entry->kind == RANDOM_FILE)
-        ok = write_random(file, entry->count, entry->seed);
-    else if (binary)
-        ok = fwrite(entry->data, 1, (size_t)entry->count, file) ==
-            entry->count;
+    rc = write_file(tree, entry, source);
+    if (fclose(source) && !rc)
+        return source_error(tree, entry->data, errno);
+    return rc;
+}
+
+/* Write a file and apply its metadata only after successful output. */
+static int create_file(MkTree *tree, struct entry *entry)
+{
+    struct file_properties props = entry->props;
+    int rc;
+
+    if (!resolve_date(&props))
+        return output_error(tree, entry,
+            "current date is outside the DOS timestamp range");
+    if (entry->kind == COPY_FILE)
+        rc = write_copy(tree, entry, &props);
     else
-        ok = fputs(entry->data, file) != EOF;
-    if (fclose(file) != 0 || !ok)
-        return entry->kind == COPY_FILE ?
-             "cannot copy file" : "cannot write file";
-    if (props.has_time && !set_modified_time(path, &props))
-        return "cannot set file modification time";
-    if (props.attributes != 0 &&
-        _dos_setfileattr(path, props.attributes | _A_ARCH) != 0)
-        return "cannot set file attributes";
-
-    return NULL;
-}
-
-/* Retry unlink with restrictive attributes cleared. Restore on failure. */
-static int delete_file(const char *path)
-{
-    unsigned attributes;
-
-    if (unlink(path) == 0)
-        return 0;
-    if (_dos_getfileattr(path, &attributes) == 0 &&
-        (attributes & (_A_RDONLY | _A_HIDDEN | _A_SYSTEM)) != 0 &&
-        _dos_setfileattr(path, attributes &
-            ~(_A_RDONLY | _A_HIDDEN | _A_SYSTEM)) == 0) {
-        int error_code;
-
-        if (unlink(path) == 0)
-            return 0;
-        error_code = errno;
-        _dos_setfileattr(path, attributes);
-        errno = error_code;
-    }
-    return -1;
-}
-
-/* Remove a matching entry. Treat a missing entry as already removed. */
-static int delete_entry(const struct entry *entry)
-{
-    struct stat info;
-
-    if (stat(entry->path, &info) != 0)
-        return errno == ENOENT ? 0 : -1;
-    if (entry->kind == DIRECTORY_ENTRY && S_ISDIR(info.st_mode))
-        return rmdir(entry->path);
-    if (entry->kind != DIRECTORY_ENTRY && S_ISREG(info.st_mode))
-        return delete_file(entry->path);
-    errno = EINVAL;
-    return -1;
+        rc = write_file(tree, entry, NULL);
+    if (rc)
+        return rc;
+    if (props.has_time && !set_modified_time(entry->path, &props))
+        return output_error(tree, entry, "cannot set file modification time");
+    if (props.attributes &&
+        _dos_setfileattr(entry->path, props.attributes | _A_ARCH))
+        return output_error(tree, entry, "cannot set file attributes");
+    return MKTREE_OK;
 }
 
 /* Create one directory and apply any requested hidden attribute. */
@@ -315,6 +351,7 @@ static int create_directory(MkTree *tree, const struct entry *entry)
 
     if (mkdir(entry->path) != 0)
         return directory_error(tree, entry->line, entry->path, errno);
+    tree->state = TREE_PARTIAL;
     if (entry->props.attributes) {
         error = _dos_setfileattr(entry->path, entry->props.attributes);
         if (error)
@@ -323,35 +360,94 @@ static int create_directory(MkTree *tree, const struct entry *entry)
     return MKTREE_OK;
 }
 
-/* Apply prepared records in template order or remove children first.
- * The CLI owns the destination root and expects a zero or one status.
+/* Check every copy source before creating or clearing the destination.
+ * Close each stream immediately to bound DOS descriptor usage.
  */
-int process_tree(MkTree *tree, int deleting)
+static int check_sources(MkTree *tree)
 {
     struct entry *entry;
-    const char *error;
-    int status = 0;
+    FILE *source;
 
-    if (deleting) {
-        for (entry = tree->tail; entry; entry = entry->prev) {
-            if (delete_entry(entry) != 0) {
-                removal_error(tree, entry->path, errno);
-                status = 1;
-            }
-        }
-        return status;
-    }
     for (entry = tree->head; entry; entry = entry->next) {
-        if (entry->kind == DIRECTORY_ENTRY) {
-            if (create_directory(tree, entry))
-                return 1;
-        } else {
-            error = create_file(tree, entry);
-            if (error) {
-                record_error(tree, entry->line, error);
-                return 1;
-            }
+        if (entry->kind != COPY_FILE)
+            continue;
+        source = fopen(entry->data, "rb");
+        if (!source || fclose(source))
+            return source_error(tree, entry->data, errno);
+    }
+    return MKTREE_OK;
+}
+
+/* Write in template order. Leave any partial output for inspection. */
+static int write_entries(MkTree *tree)
+{
+    struct entry *entry;
+    int rc;
+
+    for (entry = tree->head; entry; entry = entry->next) {
+        if (entry->kind == DIRECTORY_ENTRY)
+            rc = create_directory(tree, entry);
+        else
+            rc = create_file(tree, entry);
+        if (rc)
+            return rc;
+    }
+    return MKTREE_OK;
+}
+
+/* Start one write cycle. A failed preflight or replacement cleanup
+ * leaves the description reusable. No rollback is attempted.
+ */
+int mktree_write(MkTree *tree, MkTreeWriteMode mode)
+{
+    int rc;
+
+    if (!tree)
+        return MKTREE_ERR_INVALID_ARGUMENT;
+    if (tree->state != TREE_PREPARED)
+        return state_error(tree);
+    if (mode != MKTREE_NEW && mode != MKTREE_EMPTY && mode != MKTREE_REPLACE)
+        return mode_error(tree);
+    rc = check_sources(tree);
+    if (!rc)
+        rc = fs_prepare(tree, mode);
+    if (!rc)
+        rc = write_entries(tree);
+    if (!rc)
+        tree->state = TREE_WRITTEN;
+    return rc;
+}
+
+/* Try every described entry child-first, preserving the first result. */
+static int remove_entries(MkTree *tree)
+{
+    struct entry *entry;
+    int rc = MKTREE_OK;
+
+    for (entry = tree->tail; entry; entry = entry->prev) {
+        if (delete_entry(entry)) {
+            removal_error(tree, entry->path, errno);
+            rc = MKTREE_ERR_REMOVE;
         }
     }
-    return 0;
+    return rc;
+}
+
+/* Remove a written or partial tree, or clean an explicit root directly.
+ * A failed cleanup disables further mutations but retains diagnostics.
+ */
+int mktree_remove(MkTree *tree)
+{
+    int rc;
+
+    if (!tree)
+        return MKTREE_ERR_INVALID_ARGUMENT;
+    if (tree->state == TREE_INVALID || tree->state == TREE_FAILED ||
+        (tree->state == TREE_PREPARED && tree->automatic))
+        return state_error(tree);
+    rc = remove_entries(tree);
+    if (!rc)
+        rc = fs_finish(tree);
+    tree->state = rc ? TREE_FAILED : TREE_PREPARED;
+    return rc;
 }

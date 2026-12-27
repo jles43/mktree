@@ -21,9 +21,12 @@ static int add_error(MkTree *tree, int code, ...)
         int code;
         const char *format;
     } formats[] = {
+        { MKTREE_ERR_INVALID_STATE, "%s: invalid tree state" },
+        { MKTREE_ERR_NOT_EMPTY, "%s: destination is not empty" },
+        { MKTREE_ERR_UNEXPECTED_ENTRY, "%s: unexpected entry" },
         { MKTREE_ERR_INVALID_ARGUMENT, "%s" },
         { MKTREE_ERR_INVALID_PATH, "%.260s: invalid path" },
-        { MKTREE_ERR_ALREADY_EXISTS, "%s" },
+        { MKTREE_ERR_ALREADY_EXISTS, "%s: already exists" },
         { MKTREE_ERR_NOT_FOUND, "%s: not found" },
         { MKTREE_ERR_ACCESS_DENIED, "%s: access denied" },
         { MKTREE_ERR_NOMEM, "%s: out of memory" },
@@ -71,6 +74,39 @@ static int add_error(MkTree *tree, int code, ...)
     return code;
 }
 
+/* Reject operations outside the allowed lifecycle states. */
+int state_error(MkTree *tree)
+{
+    return add_error(tree, MKTREE_ERR_INVALID_STATE, tree->template_path);
+}
+
+/* Report an unsupported write mode before inspecting any paths. */
+int mode_error(MkTree *tree)
+{
+    return add_error(tree, MKTREE_ERR_INVALID_ARGUMENT, "Invalid write mode");
+}
+
+/* Identify the occupied destination without changing it. */
+int exists_error(MkTree *tree)
+{
+    return add_error(tree, MKTREE_ERR_ALREADY_EXISTS, tree->destination);
+}
+
+/* Report the first child preventing use or cleanup of a directory. */
+int contents_error(MkTree *tree, const char *path, int removing)
+{
+    if (removing)
+        return add_error(tree, MKTREE_ERR_UNEXPECTED_ENTRY, path);
+    return add_error(tree, MKTREE_ERR_NOT_EMPTY, path);
+}
+
+/* Identify the failed output and the template line that requested it. */
+int output_error(MkTree *tree, const struct entry *entry, const char *reason)
+{
+    return add_error(tree, MKTREE_ERR_WRITE, tree->template_path,
+        entry->line, entry->path, reason);
+}
+
 /* Explain missing input or an empty path on an allocated handle. */
 int argument_error(MkTree *tree)
 {
@@ -88,7 +124,7 @@ int path_error(MkTree *tree, const char *path)
 int collision_error(MkTree *tree)
 {
     return add_error(tree, MKTREE_ERR_ALREADY_EXISTS,
-        "No unused destination name found");
+        "Automatic destination");
 }
 
 /* Report allocation failure during template preparation. */

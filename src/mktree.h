@@ -98,9 +98,15 @@ const char *mktree_path(const MkTree *tree);
  * Automatic destinations always require a successful mkdir, regardless
  * of mode. Never replace an entry occupying an automatic name.
  *
- * Record file sizes and CRC-32 checksums while writing. On failure,
- * leave partial results for inspection. If the file system changed,
- * removal must succeed before retrying. Otherwise retry immediately.
+ * Parent directories must exist. Open and close all copy sources before
+ * modifying the destination. REPLACE clears even unrelated protected
+ * files. It requires a drive path below the root and must not target
+ * the working directory or any of its ancestors. Failed replacement
+ * cleanup may have deleted some old contents and can be retried.
+ *
+ * Record actual byte counts and CRC-32 checksums during output.
+ * After creating the root or any entries, leave partial results for
+ * inspection. Call remove successfully before starting another cycle.
  */
 int mktree_write(MkTree *tree, MkTreeWriteMode mode);
 
@@ -121,6 +127,10 @@ int mktree_verify(MkTree *tree);
  *
  * Remove an automatic destination itself only if this handle created
  * it, including during a partial write. Otherwise reject removal.
+ * Missing entries are harmless. Tests must close files and clean up
+ * their own additions. A cleanup failure, including extra contents,
+ * disables further writes and removals even after resetting errors.
+ * The path and diagnostics remain available until release.
  */
 int mktree_remove(MkTree *tree);
 

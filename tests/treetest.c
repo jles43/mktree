@@ -94,7 +94,6 @@ static int test_stat(const char *path, struct stat *info)
 #define calloc(n,s) (fault == ALLOC_FAIL ? NULL : calloc(n,s))
 #define fclose test_close
 #define fdopen(d,m) (fault == STREAM_FAIL ? NULL : fdopen(d,m))
-#define fputc(c,f) (fault == WRITE_FAIL ? EOF : fputc(c,f))
 #define fwrite(b,s,n,f) (fault == WRITE_FAIL ? 0 : fwrite(b,s,n,f))
 #define _dos_getdate test_date
 #define _dos_getftime(d,a,b) \
@@ -103,11 +102,12 @@ static int test_stat(const char *path, struct stat *info)
     (fault == SET_TIME_FAIL ? 1 : _dos_setftime(d,a,b))
 #define unlink test_unlink
 #define _dos_setfileattr test_setattr
+#include "fs.c"
+#include "crc32.c"
 #include "mktree.c"
 #undef _dos_setfileattr
 #undef fclose
 #undef fdopen
-#undef fputc
 #undef fwrite
 #undef _dos_getdate
 #undef _dos_getftime
@@ -188,7 +188,7 @@ static void random_sequence(void)
     file.kind = RANDOM_FILE;
     file.seed = 1;
     file.count = sizeof(expected);
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 0));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
     check_bytes(expected, sizeof(expected));
 }
 
@@ -200,7 +200,7 @@ static void hex_content(void)
     file.kind = HEX_FILE;
     file.data = (char *)data;
     file.count = sizeof(data);
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 0));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
     check_bytes(data, sizeof(data));
 }
 
@@ -210,11 +210,11 @@ static void repeated_cycles(void)
     int i;
 
     for (i = 0; i < 2; ++i) {
-        TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 0));
-        TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 1));
+        TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+        TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree));
         TEST_ASSERT_EQUAL_INT(-1, access(DIR_PATH, 0));
     }
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 1));
+    TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree));
     TEST_ASSERT_FALSE(mktree_has_errors(&tree));
 }
 
@@ -231,7 +231,7 @@ static void copy_blocks(void)
     stream = NULL;
     file.kind = COPY_FILE;
     file.data = SOURCE;
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 0));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
     TEST_ASSERT_FALSE(file.props.has_time);
     stream = fopen(FILE_PATH, "rb");
     TEST_ASSERT_NOT_NULL(stream);
@@ -245,20 +245,20 @@ static void missing_source(void)
 {
     file.kind = COPY_FILE;
     file.data = SOURCE;
-    TEST_ASSERT_EQUAL_INT(1, process_tree(&tree, 0));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, write_entries(&tree));
     TEST_ASSERT_TRUE(mktree_has_errors(&tree));
     TEST_ASSERT_EQUAL_INT(0, access(DIR_PATH, 0));
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 1));
+    TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree));
     TEST_ASSERT_TRUE(mktree_has_errors(&tree));
 }
 
 /* Existing entries must survive a failed exclusive create. */
 static void existing_entries(void)
 {
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 0));
-    TEST_ASSERT_EQUAL_INT(1, process_tree(&tree, 0));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, write_entries(&tree));
     file.data = "overwrite";
-    TEST_ASSERT_NOT_NULL(create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, create_file(&tree, &file));
     check_bytes((const unsigned char *)"test", 4);
 }
 
@@ -275,9 +275,9 @@ static void wrong_type(void)
 /* Leave an unlisted file in place and report its nonempty parent. */
 static void foreign_file(void)
 {
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 0));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
     tree.tail = &dir;
-    TEST_ASSERT_EQUAL_INT(1, process_tree(&tree, 1));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE, remove_entries(&tree));
     TEST_ASSERT_EQUAL_INT(0, access(FILE_PATH, 0));
     TEST_ASSERT_TRUE(mktree_has_errors(&tree));
 }
@@ -287,10 +287,27 @@ static void time_only(void)
 {
     file.props.has_time = 1;
     file.props.time = 0x645c;
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 0));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
     TEST_ASSERT_EQUAL_UINT(0, file.props.date);
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 1));
+    TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree));
     TEST_ASSERT_FALSE(set_modified_time(FILE_PATH, &file.props));
+}
+
+/* Require the result and diagnostic to identify the same output error. */
+static void expect_output_error(const char *reason)
+{
+    char message[200];
+
+    mktree_reset_errors(&tree);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, create_file(&tree, &file));
+    stream = tmpfile();
+    TEST_ASSERT_NOT_NULL(stream);
+    mktree_print_errors(&tree, stream);
+    rewind(stream);
+    TEST_ASSERT_NOT_NULL(fgets(message, sizeof(message), stream));
+    TEST_ASSERT_NOT_NULL(strstr(message, reason));
+    fclose(stream);
+    stream = NULL;
 }
 
 /* Report attribute failures on both a directory and a file. */
@@ -298,10 +315,9 @@ static void attribute_failure(void)
 {
     dir.props.attributes = _A_HIDDEN;
     fail_attr = 1;
-    TEST_ASSERT_EQUAL_INT(1, process_tree(&tree, 0));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ATTRIBUTES, write_entries(&tree));
     file.props.attributes = _A_SYSTEM;
-    TEST_ASSERT_EQUAL_STRING("cannot set file attributes",
-        create_file(&tree, &file));
+    expect_output_error("cannot set file attributes");
 }
 
 /* Restore hidden status after a retry fails, then allow another try. */
@@ -310,14 +326,14 @@ static void unlink_retry(void)
     unsigned attr;
 
     file.props.attributes = _A_HIDDEN;
-    TEST_ASSERT_EQUAL_INT(0, process_tree(&tree, 0));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
     fail_unlink = 2;
-    TEST_ASSERT_EQUAL_INT(-1, delete_file(FILE_PATH));
+    TEST_ASSERT_EQUAL_INT(-1, fs_delete(FILE_PATH, 0));
     TEST_ASSERT_EQUAL_INT(EACCES, errno);
     TEST_ASSERT_EQUAL_UINT(0, _dos_getfileattr(FILE_PATH, &attr));
     TEST_ASSERT_TRUE(attr & _A_HIDDEN);
     fail_unlink = 1;
-    TEST_ASSERT_EQUAL_INT(0, delete_file(FILE_PATH));
+    TEST_ASSERT_EQUAL_INT(0, fs_delete(FILE_PATH, 0));
 }
 
 /* Prepare a copy record using a real, nonempty source. */
@@ -338,12 +354,11 @@ static void copy_open_failures(void)
 {
     prepare_copy();
     fault = READ_TIME_FAIL;
-    TEST_ASSERT_EQUAL_STRING("cannot read copy source modification time",
-        create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, create_file(&tree, &file));
     file.props.has_time = 1;
     file.props.date = 0x585d;
-    TEST_ASSERT_NULL(create_file(&tree, &file));
-    TEST_ASSERT_NOT_NULL(create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, create_file(&tree, &file));
     TEST_ASSERT_EQUAL_INT(0, unlink(SOURCE));
 }
 
@@ -352,30 +367,28 @@ static void stream_failure(void)
 {
     prepare_copy();
     fault = STREAM_FAIL;
-    TEST_ASSERT_EQUAL_STRING("cannot open file stream",
-        create_file(&tree, &file));
+    expect_output_error("cannot open file stream");
     TEST_ASSERT_EQUAL_INT(0, unlink(FILE_PATH));
     TEST_ASSERT_EQUAL_INT(0, unlink(SOURCE));
     file.kind = TEXT_FILE;
-    TEST_ASSERT_EQUAL_STRING("cannot open file stream",
-        create_file(&tree, &file));
+    expect_output_error("cannot open file stream");
     TEST_ASSERT_EQUAL_INT(0, unlink(FILE_PATH));
 }
 
-/* Report a short copy, a failed source close and a failed byte write. */
+/* Report a short copy, a failed output close and a failed block write. */
 static void output_failures(void)
 {
     prepare_copy();
     fault = WRITE_FAIL;
-    TEST_ASSERT_EQUAL_STRING("cannot copy file", create_file(&tree, &file));
+    expect_output_error("cannot copy file");
     TEST_ASSERT_EQUAL_INT(0, unlink(FILE_PATH));
     fault = CLOSE_FAIL;
-    TEST_ASSERT_EQUAL_STRING("cannot copy file", create_file(&tree, &file));
+    expect_output_error("cannot close output file");
     TEST_ASSERT_EQUAL_INT(0, unlink(FILE_PATH));
     fault = WRITE_FAIL;
     file.kind = RANDOM_FILE;
     file.count = 1;
-    TEST_ASSERT_EQUAL_STRING("cannot write file", create_file(&tree, &file));
+    expect_output_error("cannot write file");
 }
 
 /* Reject an invalid clock before writing and report a failed timestamp. */
@@ -384,13 +397,10 @@ static void timestamp_failures(void)
     TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
     file.props.has_time = 1;
     fault = CLOCK_FAIL;
-    TEST_ASSERT_EQUAL_STRING(
-        "current date is outside the DOS timestamp range",
-        create_file(&tree, &file));
+    expect_output_error("current date is outside the DOS timestamp range");
     TEST_ASSERT_EQUAL_INT(-1, access(FILE_PATH, 0));
     fault = SET_TIME_FAIL;
-    TEST_ASSERT_EQUAL_STRING("cannot set file modification time",
-        create_file(&tree, &file));
+    expect_output_error("cannot set file modification time");
 }
 
 /* Do not retry deletion when no restrictive attributes can be cleared. */
@@ -403,9 +413,9 @@ static void ordinary_unlink_failure(void)
     TEST_ASSERT_EQUAL_UINT(0, _dos_getfileattr(DIR_PATH, &attr));
     TEST_ASSERT_TRUE(attr & _A_HIDDEN);
     TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(DIR_PATH, _A_NORMAL));
-    TEST_ASSERT_NULL(create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
     fail_unlink = 1;
-    TEST_ASSERT_EQUAL_INT(-1, delete_file(FILE_PATH));
+    TEST_ASSERT_EQUAL_INT(-1, fs_delete(FILE_PATH, 0));
     TEST_ASSERT_EQUAL_INT(0, access(FILE_PATH, 0));
 }
 
@@ -463,7 +473,7 @@ static void release_existing(void)
 
     template_file("D DATA\n");
     TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
-    TEST_ASSERT_NULL(create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
     fault = FINAL_SEPARATOR;
     TEST_ASSERT_EQUAL_INT(MKTREE_OK,
         mktree_create(&handle, SOURCE, DIR_PATH "/"));

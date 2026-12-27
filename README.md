@@ -15,6 +15,32 @@ an empty destination. An empty template is invalid.
 The library uses shared parsing buffers. Serialize library calls in
 multithreaded tests, including calls involving separate tree handles.
 
+## Write and remove cycles
+
+Prepare a handle once, then call `mktree_write()`, run the test and call
+`mktree_remove()` for each cycle. Check each return code. Diagnostics
+accumulate until `mktree_reset_errors()` or `mktree_release()`.
+Releasing a handle leaves the filesystem untouched.
+
+- `MKTREE_NEW` requires an absent destination. Automatic names always
+  use this mode.
+- `MKTREE_EMPTY` accepts an absent or empty destination.
+- `MKTREE_REPLACE` **deletes all existing contents**, including unrelated
+  and read-only files. Use a dedicated test directory on a drive.
+  Drive roots, the current directory and its ancestors are rejected.
+  A failed cleanup may have deleted some files. It can be retried.
+
+Parent directories must already exist. Copy sources are checked before
+modifying the destination and reopened for the actual copy. Keep them
+available throughout the write. Sizes and CRC-32 cover the bytes written,
+including CRLF in generated text.
+
+After a partial write, inspect the output and remove it before retrying.
+Tests must close files and clean up their own additions. Removal tolerates
+missing entries and preserves extra files. Leftover entries or a failed
+deletion disable further writes and removals on that handle. Successful
+removal keeps an explicit root and deletes an automatic root.
+
 ## Functional tests
 
 From the project root on DOS or OS/2, run `wmake TARGET=DOS test` or

@@ -78,7 +78,8 @@ errtest.obj : tests$(SEP)errtest.c errors.c internal.h mktree.h &
               $(UNITY_HEADERS) $(MEMORY)unity_memory.h makefile
 	$(Q)$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
-treetest.obj : tests$(SEP)treetest.c mktree.c internal.h mktree.h &
+treetest.obj : tests$(SEP)treetest.c mktree.c fs.c crc32.c &
+               internal.h mktree.h &
                $(UNITY_HEADERS) makefile
 	$(Q)$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
@@ -95,12 +96,14 @@ unittest : .SYMBOLIC dirs PARSTEST.EXE ERRTEST.EXE TREETEST.EXE
 	$(Q)$(OUT)TREETEST.EXE
 !endif
 
+fs.obj : fs.c internal.h mktree.h makefile
+crc32.obj : crc32.c internal.h mktree.h makefile
 main.obj : main.c internal.h mktree.h makefile
 mktree.obj : mktree.c internal.h mktree.h makefile
 parser.obj : parser.c internal.h mktree.h makefile
 errors.obj : errors.c internal.h mktree.h makefile
 
-MKTREE.EXE : main.obj mktree.obj parser.obj errors.obj
+MKTREE.EXE : main.obj mktree.obj parser.obj errors.obj fs.obj crc32.obj
 
 functest.obj : tests$(SEP)functest.c makefile
 	$(Q)$(CC) $(CFLAGS) -fo=$(OBJ)$^&.obj $[@
