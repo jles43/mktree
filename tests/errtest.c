@@ -196,10 +196,33 @@ static void allocation_failure(void)
     check_last(MKTREE_ERR_INVALID_TEMPLATE, "case.tre:1: first");
 }
 
+/* Verify public lifecycle diagnostics including the first extra path. */
+static void lifecycle_errors(void)
+{
+    struct entry item = { 0 };
+
+    item.path = "out";
+    item.line = 17;
+    strcpy(tree.destination, "root");
+    state_error(&tree);
+    check_last(MKTREE_ERR_INVALID_STATE, "case.tre: invalid tree state");
+    mode_error(&tree);
+    check_last(MKTREE_ERR_INVALID_ARGUMENT, "Invalid write mode");
+    exists_error(&tree);
+    check_last(MKTREE_ERR_ALREADY_EXISTS, "root: already exists");
+    contents_error(&tree, "root/x", 0);
+    check_last(MKTREE_ERR_NOT_EMPTY, "root/x: destination is not empty");
+    contents_error(&tree, "root/x", 1);
+    check_last(MKTREE_ERR_UNEXPECTED_ENTRY, "root/x: unexpected entry");
+    output_error(&tree, &item, "failed");
+    check_last(MKTREE_ERR_WRITE, "case.tre:17: out: failed");
+}
+
 /* Run the diagnostic suite and propagate failures to the shell. */
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(lifecycle_errors);
     RUN_TEST(preparation_errors);
     RUN_TEST(open_errors);
     RUN_TEST(record_owns_text);

@@ -35,7 +35,9 @@ static unsigned test_setattr(const char *path, unsigned attr)
 enum fault {
     NONE, WRITE_FAIL, CLOCK_FAIL, READ_TIME_FAIL, SET_TIME_FAIL,
     STREAM_FAIL, CLOSE_FAIL, ALLOC_FAIL, BAD_INPUT, BAD_DEST,
-    LOOKUP_FAIL, OCCUPIED, FINAL_SEPARATOR
+    LOOKUP_FAIL, OCCUPIED, FINAL_SEPARATOR, FIND_FAIL, FIND_CLOSE_FAIL,
+    FIND_NONE, FIND_LONG, RMDIR_FAIL, VANISH, READ_FAIL, SOURCE_CLOSE,
+    NESTED_CWD
 };
 static enum fault fault;
 
@@ -44,9 +46,18 @@ static int test_close(FILE *fp)
 {
     int result = fclose(fp);
 
+    if (fault == VANISH) {
+        fault = NONE;
+        unlink(SOURCE);
+    }
+    if (fault == SOURCE_CLOSE) {
+        fault = CLOSE_FAIL;
+        return result;
+    }
     if (fault != CLOSE_FAIL)
         return result;
     fault = NONE;
+    errno = EIO;
     return EOF;
 }
 
@@ -88,6 +99,39 @@ static int test_stat(const char *path, struct stat *info)
     return stat(path, info);
 }
 
+/* Return deterministic search errors or a synthetic long child. */
+static unsigned test_find(const char *path, unsigned mask, struct find_t *item)
+{
+    if (fault == FIND_NONE)
+        return 18;
+    if (fault == FIND_FAIL) {
+        errno = EACCES;
+        return 5;
+    }
+    if (fault == FIND_LONG || fault == FIND_CLOSE_FAIL) {
+        strcpy(item->name, "LONG.BIN");
+        return 0;
+    }
+    return _dos_findfirst(path, mask, item);
+}
+
+/* Synthetic searches own no system handle. */
+static unsigned test_findclose(struct find_t *item)
+{
+    if (fault == FIND_CLOSE_FAIL)
+        return 5;
+    return fault == FIND_LONG ? 0 : _dos_findclose(item);
+}
+
+/* Model an I/O error at the end of a copy source. */
+static int test_error(FILE *fp)
+{
+    if (fault != READ_FAIL)
+        return ferror(fp);
+    errno = EIO;
+    return 1;
+}
+
 /* Only the translation unit under test sees these failures. */
 #define _fullpath test_path
 #define stat(p,s) test_stat(p,s)
@@ -102,9 +146,21 @@ static int test_stat(const char *path, struct stat *info)
     (fault == SET_TIME_FAIL ? 1 : _dos_setftime(d,a,b))
 #define unlink test_unlink
 #define _dos_setfileattr test_setattr
+#define getcwd(p,n) (fault == NESTED_CWD ? \
+    strcpy(p, "C:\\WORK\\TEST") : getcwd(p,n))
+#define _dos_findfirst test_find
+#define _dos_findclose test_findclose
+#define rmdir(p) (fault == RMDIR_FAIL ? (errno = EACCES, -1) : rmdir(p))
 #include "fs.c"
+#undef getcwd
+#undef rmdir
+#undef _dos_findclose
+#undef _dos_findfirst
 #include "crc32.c"
+#undef ferror
+#define ferror test_error
 #include "mktree.c"
+#undef ferror
 #undef _dos_setfileattr
 #undef fclose
 #undef fdopen
@@ -189,6 +245,7 @@ static void random_sequence(void)
     file.seed = 1;
     file.count = sizeof(expected);
     TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+    TEST_ASSERT_EQUAL_HEX32(0x4f5500f5UL, file.crc32);
     check_bytes(expected, sizeof(expected));
 }
 
@@ -201,6 +258,7 @@ static void hex_content(void)
     file.data = (char *)data;
     file.count = sizeof(data);
     TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+    TEST_ASSERT_EQUAL_HEX32(0x626ecc44UL, file.crc32);
     check_bytes(data, sizeof(data));
 }
 
@@ -232,6 +290,8 @@ static void copy_blocks(void)
     file.kind = COPY_FILE;
     file.data = SOURCE;
     TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+    TEST_ASSERT_EQUAL_UINT32(2051, file.size);
+    TEST_ASSERT_EQUAL_HEX32(0xd2be3149UL, file.crc32);
     TEST_ASSERT_FALSE(file.props.has_time);
     stream = fopen(FILE_PATH, "rb");
     TEST_ASSERT_NOT_NULL(stream);
@@ -627,10 +687,352 @@ static void string_errors(void)
     TEST_ASSERT_NOT_NULL(strstr(message, "<string>:2: copy source inside"));
 }
 
+/* Compare one-shot and incremental CRC with the standard check value. */
+static void crc_vectors(void)
+{
+    uint32_t crc = crc32_update(0, "1234", 4);
+
+    TEST_ASSERT_EQUAL_HEX32(0, crc32_update(0, NULL, 0));
+    TEST_ASSERT_EQUAL_HEX32(0xcbf43926UL, crc32_update(crc, "56789", 5));
+    TEST_ASSERT_EQUAL_HEX32(0xcbf43926UL, crc32_update(0, "123456789", 9));
+}
+
+/* Check physical CRLF bytes and recompute metadata on the second cycle. */
+static void lifecycle(void)
+{
+    int i;
+
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D SUB\nF A.BIN \"a\\nb\\n\"", NULL, ROOT));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ALREADY_EXISTS,
+        mktree_write(handle, MKTREE_NEW));
+    for (i = 0; i < 2; ++i) {
+        TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
+        TEST_ASSERT_EQUAL_INT(TREE_WRITTEN, handle->state);
+        TEST_ASSERT_EQUAL_UINT32(6, handle->tail->size);
+        TEST_ASSERT_EQUAL_HEX32(0xfb6fd194UL, handle->tail->crc32);
+        TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE,
+            mktree_write(handle, MKTREE_REPLACE));
+        TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+        TEST_ASSERT_EQUAL_INT(TREE_PREPARED, handle->state);
+        TEST_ASSERT_EQUAL_INT(0, access(ROOT, 0));
+        TEST_ASSERT_TRUE(mktree_has_errors(handle));
+        mktree_reset_errors(handle);
+    }
+}
+
+/* The automatic path is never cleared unless this handle acquired it. */
+static void automatic_cycles(void)
+{
+    const char *path;
+
+    TEST_ASSERT_EQUAL_INT(0,
+        mktree_create_from_string(&handle, "D .", NULL, NULL));
+    path = mktree_path(handle);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(0, mkdir(path));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ALREADY_EXISTS,
+        mktree_write(handle, MKTREE_REPLACE));
+    TEST_ASSERT_EQUAL_INT(0, rmdir(path));
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_PTR(path, mktree_path(handle));
+    TEST_ASSERT_EQUAL_INT(-1, access(path, 0));
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_NEW));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+}
+
+/* Preflight must find even the last missing source before replacement. */
+static void preflight(void)
+{
+    template_file("preserve");
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D DATA\nF A copy SRC.BIN\nF B copy MISS.BIN", ROOT, DIR_PATH));
+    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
+    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ,
+        mktree_write(handle, MKTREE_REPLACE));
+    TEST_ASSERT_EQUAL_INT(TREE_PREPARED, handle->state);
+    check_bytes((const unsigned char *)"test", 4);
+}
+
+/* Full replacement ignores the old layout and removes protected files. */
+static void replace_old(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D .", NULL, ROOT));
+    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
+    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(FILE_PATH, RESTRICTIVE));
+    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(DIR_PATH, _A_HIDDEN));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_NOT_EMPTY,
+        mktree_write(handle, MKTREE_EMPTY));
+    fail_unlink = 2;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE,
+        mktree_write(handle, MKTREE_REPLACE));
+    TEST_ASSERT_EQUAL_INT(TREE_PREPARED, handle->state);
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_REPLACE));
+    TEST_ASSERT_EQUAL_INT(-1, access(DIR_PATH, 0));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+}
+
+/* The caller can inspect partial output, then remove and retry. */
+static void partial_cycle(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D SUB\nF A.BIN \"a\\nb\"", NULL, ROOT));
+    fault = WRITE_FAIL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, mktree_write(handle, MKTREE_EMPTY));
+    TEST_ASSERT_EQUAL_INT(TREE_PARTIAL, handle->state);
+    TEST_ASSERT_EQUAL_INT(0, access(FILE_PATH, 0));
+    fault = NONE;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE,
+        mktree_write(handle, MKTREE_EMPTY));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
+    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(FILE_PATH, RESTRICTIVE));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+}
+
+/* A program may remove described entries but must leave no extra files. */
+static void extra_root_file(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D SUB\nF A.BIN \"x\"", NULL, ROOT));
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
+    TEST_ASSERT_EQUAL_INT(0, unlink(FILE_PATH));
+    TEST_ASSERT_EQUAL_INT(0, rmdir(DIR_PATH));
+    template_file("extra");
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_UNEXPECTED_ENTRY, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(TREE_FAILED, handle->state);
+    TEST_ASSERT_EQUAL_INT(0, access(SOURCE, 0));
+    mktree_reset_errors(handle);
+    TEST_ASSERT_NOT_NULL(mktree_path(handle));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE,
+        mktree_write(handle, MKTREE_REPLACE));
+}
+
+/* Failure to remove a described file is fatal, even if temporary. */
+static void locked_file(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D SUB\nF A.BIN \"x\"", NULL, ROOT));
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
+    fail_unlink = 1;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(TREE_FAILED, handle->state);
+    TEST_ASSERT_EQUAL_INT(0, access(FILE_PATH, 0));
+}
+
+/* Explicit cleanup needs neither a preceding write nor copy sources. */
+static void standalone_remove(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D SUB\nF A.BIN copy MISS.BIN", NULL, ROOT));
+    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
+    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(0, access(ROOT, 0));
+}
+
+/* Existing files and missing parents are never replaced or created. */
+static void root_limits(void)
+{
+    TEST_ASSERT_EQUAL_INT(0,
+        mktree_create_from_string(&handle, "D .", NULL, FILE_PATH));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, mktree_write(handle, MKTREE_NEW));
+    TEST_ASSERT_EQUAL_INT(-1, access(DIR_PATH, 0));
+    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
+    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ALREADY_EXISTS,
+        mktree_write(handle, MKTREE_REPLACE));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE, mktree_remove(handle));
+    check_bytes((const unsigned char *)"test", 4);
+}
+
+/* Check dangerous paths with the predicate only, never deleting them. */
+static void protected_roots(void)
+{
+    char path[_MAX_PATH];
+
+    TEST_ASSERT_FALSE(safe_destination("C:\\"));
+    TEST_ASSERT_FALSE(safe_destination("C:\\TEST.\\TMP"));
+    TEST_ASSERT_FALSE(safe_destination("C:\\*"));
+    TEST_ASSERT_NOT_NULL(getcwd(path, sizeof(path)));
+    TEST_ASSERT_FALSE(safe_destination(path));
+    fault = NESTED_CWD;
+    TEST_ASSERT_FALSE(safe_destination("C:\\work"));
+    TEST_ASSERT_FALSE(safe_destination("C:\\WORK\\TEST"));
+    TEST_ASSERT_TRUE(safe_destination("C:\\WOR"));
+    TEST_ASSERT_TRUE(safe_destination("C:\\WORK\\TEST\\SUB"));
+}
+
+/* Null, invalid and unsupported arguments must not mutate the target. */
+static void invalid_operations(void)
+{
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT, mktree_remove(NULL));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT,
+        mktree_write(NULL, MKTREE_NEW));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE, mktree_remove(&tree));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE,
+        mktree_write(&tree, MKTREE_NEW));
+    tree.state = TREE_PREPARED;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT,
+        mktree_write(&tree, (MkTreeWriteMode)99));
+}
+
+/* Failed searches must never pass for an empty, writable root. */
+static void search_errors(void)
+{
+    char path[_MAX_PATH];
+    int directory;
+
+    TEST_ASSERT_EQUAL_INT(0,
+        mktree_create_from_string(&handle, "D .", NULL, ROOT));
+    fault = LOOKUP_FAIL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, mktree_write(handle, MKTREE_EMPTY));
+    fault = FIND_FAIL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, mktree_write(handle, MKTREE_EMPTY));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ,
+        mktree_write(handle, MKTREE_REPLACE));
+    fault = FIND_CLOSE_FAIL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, mktree_write(handle, MKTREE_EMPTY));
+    fault = FIND_NONE;
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
+    memset(path, 'X', sizeof(path));
+    path[sizeof(path) - 1] = 0;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH,
+        first_child(handle, path, &directory));
+    path[sizeof(path) - 6] = 0;
+    fault = FIND_LONG;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH,
+        first_child(handle, path, &directory));
+}
+
+/* Reject ambiguous replacement paths inside the private test root. */
+static void unsafe_replace(void)
+{
+    strcpy(tree.destination, ROOT);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH,
+        fs_prepare(&tree, MKTREE_REPLACE));
+}
+
+/* Treat missing automatic roots as removed and failed rmdir as fatal. */
+static void automatic_cleanup(void)
+{
+    const char *path;
+
+    TEST_ASSERT_EQUAL_INT(0,
+        mktree_create_from_string(&handle, "D .", NULL, NULL));
+    path = mktree_path(handle);
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_NEW));
+    TEST_ASSERT_EQUAL_INT(0, rmdir(path));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_NEW));
+    fault = RMDIR_FAIL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(TREE_FAILED, handle->state);
+    TEST_ASSERT_EQUAL_INT(0, rmdir(path));
+}
+
+/* Verify partial automatic root ownership after an output failure. */
+static void automatic_partial(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D T\nF F hex 01", NULL, NULL));
+    fault = WRITE_FAIL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, mktree_write(handle, MKTREE_NEW));
+    fault = NONE;
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(-1, access(mktree_path(handle), 0));
+}
+
+/* An explicit root created by write survives removal, even when empty. */
+static void explicit_root(void)
+{
+    TEST_ASSERT_EQUAL_INT(0,
+        mktree_create_from_string(&handle, "D .", NULL, DIR_PATH));
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_NEW));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+    TEST_ASSERT_EQUAL_INT(0, access(DIR_PATH, 0));
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_REPLACE));
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+}
+
+/* Disappearance after preflight must return the original read error. */
+static void disappearing_source(void)
+{
+    template_file("data");
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D T\nF F copy SRC.BIN", ROOT, DIR_PATH));
+    fault = VANISH;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, mktree_write(handle, MKTREE_NEW));
+    TEST_ASSERT_EQUAL_INT(TREE_PARTIAL, handle->state);
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+}
+
+/* Cover delayed input errors separately from output failures. */
+static void copy_read_errors(void)
+{
+    prepare_copy();
+    fault = READ_FAIL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(0, unlink(FILE_PATH));
+    fault = SOURCE_CLOSE;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, create_file(&tree, &file));
+}
+
+/* Preflight and copy again from the same path on every write cycle. */
+static void replace_with_copy(void)
+{
+    unsigned attr;
+
+    template_file("abc");
+    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
+    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(DIR_PATH, _A_HIDDEN));
+    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
+        "D T\nF F copy SRC.BIN", ROOT, DIR_PATH));
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_REPLACE));
+    TEST_ASSERT_EQUAL_UINT(0, _dos_getfileattr(DIR_PATH, &attr));
+    TEST_ASSERT_TRUE(attr & _A_HIDDEN);
+    TEST_ASSERT_EQUAL_INT(-1, access(FILE_PATH, 0));
+    TEST_ASSERT_EQUAL_HEX32(0x352441c2UL, handle->tail->crc32);
+    TEST_ASSERT_EQUAL_UINT32(3, handle->tail->size);
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+    template_file("");
+    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
+    TEST_ASSERT_EQUAL_HEX32(0, handle->tail->crc32);
+    TEST_ASSERT_EQUAL_UINT32(0, handle->tail->size);
+    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
+}
+
 /* Run file-system tests and propagate failures to the shell. */
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(replace_with_copy);
+    RUN_TEST(disappearing_source);
+    RUN_TEST(copy_read_errors);
+    RUN_TEST(search_errors);
+    RUN_TEST(unsafe_replace);
+    RUN_TEST(automatic_cleanup);
+    RUN_TEST(automatic_partial);
+    RUN_TEST(explicit_root);
+    RUN_TEST(crc_vectors);
+    RUN_TEST(lifecycle);
+    RUN_TEST(automatic_cycles);
+    RUN_TEST(preflight);
+    RUN_TEST(replace_old);
+    RUN_TEST(partial_cycle);
+    RUN_TEST(extra_root_file);
+    RUN_TEST(locked_file);
+    RUN_TEST(standalone_remove);
+    RUN_TEST(root_limits);
+    RUN_TEST(protected_roots);
+    RUN_TEST(invalid_operations);
     RUN_TEST(string_source);
     RUN_TEST(string_defaults);
     RUN_TEST(string_empty_tree);
