@@ -19,6 +19,9 @@ Include `src/mktree.h` and link the library matching your program.
 Only the DOS `lib` target selects a memory model. The DOS command-line
 tool and tests always use compact.
 
+See the [integration test and tutorial](example/EXAMPLE.md) for a complete
+example using the public API.
+
 ## Template input
 
 Each record may contain up to 4095 bytes. CR, LF, CRLF and LFCR delimit

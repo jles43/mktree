@@ -152,7 +152,20 @@ mktree.obj : mktree.c internal.h mktree.h makefile
 parser.obj : parser.c internal.h mktree.h makefile
 errors.obj : errors.c internal.h mktree.h makefile
 
+example : .SYMBOLIC dirs EXAMPLE.EXE
+!ifdef __UNIX__
+	$(Q)echo Run $(OUT)EXAMPLE.EXE on $(TARGET).
+!else
+	$(Q)$(OUT)EXAMPLE.EXE
+!endif
+
+example.obj : example$(SEP)example.c mktree.h makefile
+	$(CC) $(CFLAGS) -i=src -fo=$(OBJ)$^&.obj $[@
+
+EXAMPLE.EXE : example.obj $(LIBRARY)
 MKTREE.EXE : main.obj $(LIBRARY)
+
+MKTREE.EXE EXAMPLE.EXE :
 	$(LINKER) @<<
 option quiet
 system $(LINK_SYSTEM)
@@ -197,7 +210,7 @@ clean : .SYMBOLIC
 !endif
 	$(Q)rm -f $(OBJ)*.obj $(OUT)MKTREE.EXE $(OUT)FUNCTEST.EXE
 	$(Q)rm -f $(OUT)PARSTEST.EXE $(OUT)ERRTEST.EXE $(OUT)TREETEST.EXE
-	$(Q)rm -f $(OUT)VERITEST.EXE
+	$(Q)rm -f $(OUT)VERITEST.EXE $(OUT)EXAMPLE.EXE
 !else
 	$(Q)if exist $(OUT)mktree.lib del $(OUT)mktree.lib
 !ifeqi TARGET DOS
@@ -212,5 +225,6 @@ clean : .SYMBOLIC
 	$(Q)if exist $(OUT)PARSTEST.EXE del $(OUT)PARSTEST.EXE
 	$(Q)if exist $(OUT)ERRTEST.EXE del $(OUT)ERRTEST.EXE
 	$(Q)if exist $(OUT)TREETEST.EXE del $(OUT)TREETEST.EXE
+	$(Q)if exist $(OUT)EXAMPLE.EXE del $(OUT)EXAMPLE.EXE
 	$(Q)if exist $(OUT)VERITEST.EXE del $(OUT)VERITEST.EXE
 !endif
