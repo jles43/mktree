@@ -27,6 +27,12 @@ initializes the submodule if needed. For offline builds, run
 
 Run `wmake TARGET=DOS unittest` or `wmake TARGET=OS2 unittest` on the
 target system. On Linux these commands cross-compile the tests. Run
-`PARSTEST.EXE` for the parser and `ERRTEST.EXE` for diagnostics from the
-target build directory.
-The suite uses Unity Memory to detect leaks and inject allocation failures.
+the following executables from the target build directory.
+
+- `PARSTEST.EXE` checks parsing and path validation.
+- `ERRTEST.EXE` checks diagnostics and error list management.
+- `TREETEST.EXE` checks file operations and cleanup. It needs a writable
+  working directory and refuses to reuse an existing `UTTREE` directory.
+
+The parser and diagnostics suites use Unity Memory to detect leaks and
+inject allocation failures.

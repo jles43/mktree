@@ -78,15 +78,21 @@ errtest.obj : tests$(SEP)errtest.c errors.c internal.h mktree.h &
               $(UNITY_HEADERS) $(MEMORY)unity_memory.h makefile
 	$(Q)$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
+treetest.obj : tests$(SEP)treetest.c mktree.c internal.h mktree.h &
+               $(UNITY_HEADERS) makefile
+	$(Q)$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
+
+TREETEST.EXE : unity.obj treetest.obj errors.obj
 ERRTEST.EXE : unity.obj unitymem.obj errtest.obj
 PARSTEST.EXE : unity.obj unitymem.obj parstest.obj errors.obj
 
-unittest : .SYMBOLIC dirs PARSTEST.EXE ERRTEST.EXE
+unittest : .SYMBOLIC dirs PARSTEST.EXE ERRTEST.EXE TREETEST.EXE
 !ifdef __UNIX__
-	$(Q)echo Run $(OUT)PARSTEST.EXE and $(OUT)ERRTEST.EXE on $(TARGET).
+	$(Q)echo Run PARSTEST.EXE, ERRTEST.EXE and TREETEST.EXE on $(TARGET).
 !else
 	$(Q)$(OUT)PARSTEST.EXE
 	$(Q)$(OUT)ERRTEST.EXE
+	$(Q)$(OUT)TREETEST.EXE
 !endif
 
 main.obj : main.c internal.h mktree.h makefile
@@ -110,7 +116,7 @@ test : .SYMBOLIC functest
 	$(Q)$(OUT)FUNCTEST.EXE
 !endif
 
-MKTREE.EXE FUNCTEST.EXE PARSTEST.EXE ERRTEST.EXE :
+MKTREE.EXE FUNCTEST.EXE PARSTEST.EXE ERRTEST.EXE TREETEST.EXE :
 	$(Q)$(LINKER) @<<
 option quiet
 system $(LINK_SYSTEM)
@@ -125,11 +131,12 @@ file { $< }
 clean : .SYMBOLIC
 !ifdef __UNIX__
 	$(Q)rm -f $(OBJ)*.obj $(OUT)MKTREE.EXE $(OUT)FUNCTEST.EXE
-	$(Q)rm -f $(OUT)PARSTEST.EXE $(OUT)ERRTEST.EXE
+	$(Q)rm -f $(OUT)PARSTEST.EXE $(OUT)ERRTEST.EXE $(OUT)TREETEST.EXE
 !else
 	$(Q)if exist $(OBJ)*.obj del $(OBJ)*.obj
 	$(Q)if exist $(OUT)MKTREE.EXE del $(OUT)MKTREE.EXE
 	$(Q)if exist $(OUT)FUNCTEST.EXE del $(OUT)FUNCTEST.EXE
 	$(Q)if exist $(OUT)PARSTEST.EXE del $(OUT)PARSTEST.EXE
 	$(Q)if exist $(OUT)ERRTEST.EXE del $(OUT)ERRTEST.EXE
+	$(Q)if exist $(OUT)TREETEST.EXE del $(OUT)TREETEST.EXE
 !endif
