@@ -548,10 +548,83 @@ static void destination_errors(void)
     expect_failure(SOURCE, NULL, MKTREE_ERR_ALREADY_EXISTS);
 }
 
+/* Retain a private payload and resolve copy sources under a missing base. */
+static void string_source(void)
+{
+    char data[] = "D T\nF A \"text\"\nF B copy MISS.BIN";
+    char expected[_MAX_PATH];
+
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK,
+        mktree_create_from_string(&handle, data, ROOT "\\BASE\\", DIR_PATH));
+    memset(data, 0, sizeof(data));
+    TEST_ASSERT_EQUAL_STRING("text", handle->head->next->data);
+    TEST_ASSERT_NOT_NULL(_fullpath(expected, ROOT "\\BASE\\MISS.BIN",
+        sizeof(expected)));
+    TEST_ASSERT_EQUAL_STRING(expected, handle->tail->data);
+    TEST_ASSERT_TRUE(access(ROOT "\\BASE", 0) != 0);
+    TEST_ASSERT_TRUE(access(DIR_PATH, 0) != 0);
+}
+
+/* Default the base to the current directory and stop at ASCIIZ NUL. */
+static void string_defaults(void)
+{
+    char expected[_MAX_PATH];
+
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK, mktree_create_from_string(&handle,
+        "D A\nF B copy SRC.BIN\0X", NULL, NULL));
+    TEST_ASSERT_TRUE(handle->automatic);
+    TEST_ASSERT_NOT_NULL(_fullpath(expected, "SRC.BIN", sizeof(expected)));
+    TEST_ASSERT_EQUAL_STRING(expected, handle->tail->data);
+}
+
+/* A root base already includes its separator. D . creates no entries. */
+static void string_empty_tree(void)
+{
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK,
+        mktree_create_from_string(&handle, "D .", "\\", DIR_PATH));
+    TEST_ASSERT_NULL(handle->head);
+    TEST_ASSERT_NOT_NULL(mktree_path(handle));
+    TEST_ASSERT_FALSE(mktree_has_errors(handle));
+}
+
+/* Check ownership of diagnostics on constructor failure. */
+static void string_errors(void)
+{
+    char message[128];
+
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT,
+        mktree_create_from_string(NULL, "D .", NULL, NULL));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT,
+        mktree_create_from_string(&handle, NULL, NULL, DIR_PATH));
+    mktree_release(handle);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT,
+        mktree_create_from_string(&handle, "D .", "", DIR_PATH));
+    mktree_release(handle);
+    fault = BAD_INPUT;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH,
+        mktree_create_from_string(&handle, "D .", SOURCE, DIR_PATH));
+    mktree_release(handle);
+    fault = NONE;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_TEMPLATE,
+        mktree_create_from_string(&handle, "D T\n\rF A copy A", DIR_PATH,
+            DIR_PATH));
+    TEST_ASSERT_NULL(mktree_path(handle));
+    stream = tmpfile();
+    TEST_ASSERT_NOT_NULL(stream);
+    mktree_print_errors(handle, stream);
+    rewind(stream);
+    TEST_ASSERT_NOT_NULL(fgets(message, sizeof(message), stream));
+    TEST_ASSERT_NOT_NULL(strstr(message, "<string>:2: copy source inside"));
+}
+
 /* Run file-system tests and propagate failures to the shell. */
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(string_source);
+    RUN_TEST(string_defaults);
+    RUN_TEST(string_empty_tree);
+    RUN_TEST(string_errors);
     RUN_TEST(prepare_file);
     RUN_TEST(release_existing);
     RUN_TEST(automatic_path);

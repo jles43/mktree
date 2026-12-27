@@ -7,10 +7,10 @@
 static int fail_fullpath;
 static int fail_read;
 
-/* Simulate a stream error when the reader reaches end of input. */
+/* Simulate a stream error on the selected block read. */
 static int test_error(FILE *fp)
 {
-    if (!fail_read)
+    if (!fail_read || --fail_read)
         return ferror(fp);
     errno = EIO;
     return 1;
@@ -294,11 +294,152 @@ static void read_failure(void)
     TEST_ASSERT_TRUE(mktree_has_errors(&tree));
 }
 
+/* Each distinct pair counts once, with no overlapping pairs. */
+static void endings(void)
+{
+    static const char * const cases[] = {
+        "\r", "\n", "\r\n", "\n\r", "\r\r", "\n\n",
+        "\n\n\r", "\n\r\n", "\r\n\r", "\r\n\r\n", "\n\r\n\r", NULL
+    };
+    unsigned i;
+    char data[16];
+
+    for (i = 0; cases[i]; ++i) {
+        strcpy(data, cases[i]);
+        strcat(data, "D A");
+        TEST_ASSERT_EQUAL_INT(MKTREE_OK, parse_string(&tree, data, "C:\\"));
+        TEST_ASSERT_EQUAL_UINT32(i < 4 ? 2 : 3, tree.head->line);
+        free_entries(&tree);
+    }
+}
+
+/* Split records, paired endings and DOS EOF at arbitrary boundaries. */
+static void feed_chunks(size_t step)
+{
+    static const char data[] =
+        "D T\r\nF A \"a long line spanning many input blocks\"\n\r"
+        "D T/B\n\n\rF B hex 01 02\x1a";
+    struct parser parser = { 0 };
+    size_t left = sizeof(data) - 1;
+    const char *p = data;
+    size_t n;
+
+    parser.tree = &tree;
+    while (left) {
+        n = left < step ? left : step;
+        TEST_ASSERT_EQUAL_INT(0, parser_feed(&parser, p, n, 0));
+        TEST_ASSERT_EQUAL_INT(0, parser_feed(&parser, NULL, 0, 0));
+        TEST_ASSERT_EQUAL_INT(0, parser_feed(&parser, NULL, 0, 0));
+        p += n;
+        left -= n;
+    }
+    TEST_ASSERT_EQUAL_INT(0, parser_feed(&parser, NULL, 0, 1));
+    TEST_ASSERT_EQUAL_STRING("a long line spanning many input blocks",
+        tree.head->next->data);
+    TEST_ASSERT_EQUAL_UINT32(5, tree.tail->line);
+    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\T\\B\\B", tree.tail->path);
+    TEST_ASSERT_EQUAL_UINT32(2, tree.tail->count);
+    free_entries(&tree);
+}
+
+/* Include one-byte input and a block larger than most records. */
+static void block_sizes(void)
+{
+    size_t step;
+
+    for (step = 1; step <= 64; ++step)
+        feed_chunks(step);
+}
+
+/* A DOS EOF at a block boundary still prohibits later bytes. */
+static void split_eof(void)
+{
+    struct parser parser = { 0 };
+
+    parser.tree = &tree;
+    TEST_ASSERT_EQUAL_INT(0, parser_feed(&parser, "D A\x1a", 4, 0));
+    TEST_ASSERT_EQUAL_INT(0, parser_feed(&parser, NULL, 0, 0));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_TEMPLATE,
+        parser_feed(&parser, "\n", 1, 1));
+    TEST_ASSERT_NULL(tree.head);
+}
+
+/* Reject missing descriptions and combinations with the root marker. */
+static void empty_tree(void)
+{
+    static const char * const invalid[] = {
+        "", "\r\n\n", "\x1a", "D hidden .", "D .\nD .", "D .\nD A\n",
+        "D .\nF A \"\"", "D A\nD .", NULL
+    };
+    unsigned i;
+
+    for (i = 0; invalid[i]; ++i) {
+        parse(invalid[i], MKTREE_ERR_INVALID_TEMPLATE);
+        free_entries(&tree);
+        mktree_reset_errors(&tree);
+    }
+    parse("\nD .\r\n\x1a", MKTREE_OK);
+    TEST_ASSERT_NULL(tree.head);
+    TEST_ASSERT_NULL(tree.tail);
+}
+
+/* Exercise final empty reads and a record starting at the last byte. */
+static void exact_blocks(void)
+{
+    char data[2 * BUFFER_SIZE];
+
+    memset(data, '\n', sizeof(data));
+    memcpy(data, "D A", 3);
+    parse_bytes(data, BUFFER_SIZE, MKTREE_OK);
+    TEST_ASSERT_EQUAL_UINT32(1, tree.head->line);
+    free_entries(&tree);
+    memcpy(data + BUFFER_SIZE - 1, "D B", 3);
+    memcpy(data + sizeof(data) - 3, "D C", 3);
+    parse_bytes(data, sizeof(data), MKTREE_OK);
+    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\B", tree.head->next->path);
+    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\C", tree.tail->path);
+}
+
+/* Count payload bytes only, even when the file buffer splits a record. */
+static void maximum_record(void)
+{
+    char data[BUFFER_SIZE + 8];
+
+    memset(data, 'a', sizeof(data));
+    memcpy(data, "D X\nF A \"", 9);
+    memcpy(data + 4 + 4094, "\"\r\n", 3);
+    parse_bytes(data, 4 + 4095 + 2, MKTREE_OK);
+    TEST_ASSERT_EQUAL_UINT(4089, strlen(tree.tail->data));
+    free_entries(&tree);
+    memcpy(data + 4 + 4094, "a\"\n", 3);
+    parse_bytes(data, 4 + 4096 + 1, MKTREE_ERR_INVALID_TEMPLATE);
+    TEST_ASSERT_EQUAL_PTR(tree.head, tree.tail);
+}
+
+/* Do not parse a partial record when the next block read fails. */
+static void partial_read_failure(void)
+{
+    char data[BUFFER_SIZE + 1];
+
+    memset(data, '\n', sizeof(data));
+    memcpy(data + BUFFER_SIZE - 3, "D X\n", 4);
+    fail_read = 2;
+    parse_bytes(data, sizeof(data), MKTREE_ERR_READ);
+    TEST_ASSERT_NULL(tree.head);
+}
+
 /* Run the parser suite and propagate failures to the shell. */
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(endings);
+    RUN_TEST(block_sizes);
+    RUN_TEST(split_eof);
+    RUN_TEST(empty_tree);
+    RUN_TEST(exact_blocks);
+    RUN_TEST(maximum_record);
     RUN_TEST(read_failure);
+    RUN_TEST(partial_read_failure);
     RUN_TEST(directory_order);
     RUN_TEST(quoted_content);
     RUN_TEST(binary_content);
