@@ -18,8 +18,8 @@ struct file_properties {
 
 /* Payload is decoded text, raw bytes or an absolute copy source path. */
 struct entry {
-    struct entry *next;
-    struct entry *prev;
+    struct entry *child;    /* First immediate child, directories only. */
+    struct entry *next;     /* Next sibling in declaration order. */
     char *path;
     char *data;
     enum entry_kind kind;
@@ -38,15 +38,14 @@ enum tree_state {
 struct MkTree {
     enum tree_state state;
     int automatic;
-    struct entry *head;
-    struct entry *tail;
+    struct entry root;      /* Embedded, path aliases destination. */
     char template_path[_MAX_PATH];
     char destination[_MAX_PATH];
     struct MkTreeError *first;
     struct MkTreeError *last;
 };
 
-/* Parse first, then traverse the same list in either direction. */
+/* The handle owns all descendants, including partially parsed ones. */
 int parse_template(MkTree *tree, FILE *input);
 int parse_string(MkTree *tree, const char *data, const char *base_dir);
 void free_entries(MkTree *tree);

@@ -188,12 +188,13 @@ void setUp(void)
     memset(&dir, 0, sizeof(dir));
     memset(&file, 0, sizeof(file));
     strcpy(tree.template_path, "case.tre");
-    tree.head = &dir;
-    tree.tail = &file;
+    strcpy(tree.destination, ROOT);
+    tree.root.path = tree.destination;
+    tree.root.kind = DIRECTORY_ENTRY;
+    tree.root.child = &dir;
     dir.kind = DIRECTORY_ENTRY;
     dir.path = DIR_PATH;
-    dir.next = &file;
-    file.prev = &dir;
+    dir.child = &file;
     file.kind = TEXT_FILE;
     file.path = FILE_PATH;
     file.data = "test";
@@ -244,7 +245,7 @@ static void random_sequence(void)
     file.kind = RANDOM_FILE;
     file.seed = 1;
     file.count = sizeof(expected);
-    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree, &tree.root));
     TEST_ASSERT_EQUAL_HEX32(0x4f5500f5UL, file.crc32);
     check_bytes(expected, sizeof(expected));
 }
@@ -257,7 +258,7 @@ static void hex_content(void)
     file.kind = HEX_FILE;
     file.data = (char *)data;
     file.count = sizeof(data);
-    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree, &tree.root));
     TEST_ASSERT_EQUAL_HEX32(0x626ecc44UL, file.crc32);
     check_bytes(data, sizeof(data));
 }
@@ -268,11 +269,11 @@ static void repeated_cycles(void)
     int i;
 
     for (i = 0; i < 2; ++i) {
-        TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
-        TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree));
+        TEST_ASSERT_EQUAL_INT(0, write_entries(&tree, &tree.root));
+        TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree, &tree.root));
         TEST_ASSERT_EQUAL_INT(-1, access(DIR_PATH, 0));
     }
-    TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree, &tree.root));
     TEST_ASSERT_FALSE(mktree_has_errors(&tree));
 }
 
@@ -289,7 +290,7 @@ static void copy_blocks(void)
     stream = NULL;
     file.kind = COPY_FILE;
     file.data = SOURCE;
-    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree, &tree.root));
     TEST_ASSERT_EQUAL_UINT32(2051, file.size);
     TEST_ASSERT_EQUAL_HEX32(0xd2be3149UL, file.crc32);
     TEST_ASSERT_FALSE(file.props.has_time);
@@ -305,18 +306,18 @@ static void missing_source(void)
 {
     file.kind = COPY_FILE;
     file.data = SOURCE;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, write_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, write_entries(&tree, &tree.root));
     TEST_ASSERT_TRUE(mktree_has_errors(&tree));
     TEST_ASSERT_EQUAL_INT(0, access(DIR_PATH, 0));
-    TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree, &tree.root));
     TEST_ASSERT_TRUE(mktree_has_errors(&tree));
 }
 
 /* Existing entries must survive a failed exclusive create. */
 static void existing_entries(void)
 {
-    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, write_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree, &tree.root));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, write_entries(&tree, &tree.root));
     file.data = "overwrite";
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_WRITE, create_file(&tree, &file));
     check_bytes((const unsigned char *)"test", 4);
@@ -335,9 +336,9 @@ static void wrong_type(void)
 /* Leave an unlisted file in place and report its nonempty parent. */
 static void foreign_file(void)
 {
-    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
-    tree.tail = &dir;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE, remove_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree, &tree.root));
+    dir.child = NULL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE, remove_entries(&tree, &tree.root));
     TEST_ASSERT_EQUAL_INT(0, access(FILE_PATH, 0));
     TEST_ASSERT_TRUE(mktree_has_errors(&tree));
 }
@@ -347,9 +348,9 @@ static void time_only(void)
 {
     file.props.has_time = 1;
     file.props.time = 0x645c;
-    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree, &tree.root));
     TEST_ASSERT_EQUAL_UINT(0, file.props.date);
-    TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, remove_entries(&tree, &tree.root));
     TEST_ASSERT_FALSE(set_modified_time(FILE_PATH, &file.props));
 }
 
@@ -375,7 +376,8 @@ static void attribute_failure(void)
 {
     dir.props.attributes = _A_HIDDEN;
     fail_attr = 1;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ATTRIBUTES, write_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ATTRIBUTES,
+        write_entries(&tree, &tree.root));
     file.props.attributes = _A_SYSTEM;
     expect_output_error("cannot set file attributes");
 }
@@ -386,7 +388,7 @@ static void unlink_retry(void)
     unsigned attr;
 
     file.props.attributes = _A_HIDDEN;
-    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree));
+    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree, &tree.root));
     fail_unlink = 2;
     TEST_ASSERT_EQUAL_INT(-1, fs_delete(FILE_PATH, 0));
     TEST_ASSERT_EQUAL_INT(EACCES, errno);
@@ -519,10 +521,10 @@ static void prepare_file(void)
     TEST_ASSERT_FALSE(mktree_has_errors(handle));
     TEST_ASSERT_NOT_NULL(_fullpath(path, DIR_PATH, sizeof(path)));
     TEST_ASSERT_EQUAL_STRING(path, mktree_path(handle));
-    TEST_ASSERT_NOT_NULL(handle->tail);
-    TEST_ASSERT_EQUAL_INT(COPY_FILE, handle->tail->kind);
+    TEST_ASSERT_NOT_NULL(handle->root.child->child);
+    TEST_ASSERT_EQUAL_INT(COPY_FILE, handle->root.child->child->kind);
     TEST_ASSERT_NOT_NULL(_fullpath(path, ROOT "\\MISS.BIN", sizeof(path)));
-    TEST_ASSERT_EQUAL_STRING(path, handle->tail->data);
+    TEST_ASSERT_EQUAL_STRING(path, handle->root.child->child->data);
     TEST_ASSERT_TRUE(access(DIR_PATH, 0) != 0);
 }
 
@@ -627,10 +629,10 @@ static void string_source(void)
     TEST_ASSERT_EQUAL_INT(MKTREE_OK,
         mktree_create_from_string(&handle, data, ROOT "\\BASE\\", DIR_PATH));
     memset(data, 0, sizeof(data));
-    TEST_ASSERT_EQUAL_STRING("text", handle->head->next->data);
+    TEST_ASSERT_EQUAL_STRING("text", handle->root.child->child->data);
     TEST_ASSERT_NOT_NULL(_fullpath(expected, ROOT "\\BASE\\MISS.BIN",
         sizeof(expected)));
-    TEST_ASSERT_EQUAL_STRING(expected, handle->tail->data);
+    TEST_ASSERT_EQUAL_STRING(expected, handle->root.child->child->next->data);
     TEST_ASSERT_TRUE(access(ROOT "\\BASE", 0) != 0);
     TEST_ASSERT_TRUE(access(DIR_PATH, 0) != 0);
 }
@@ -644,7 +646,7 @@ static void string_defaults(void)
         "D A\nF B copy SRC.BIN\0X", NULL, NULL));
     TEST_ASSERT_TRUE(handle->automatic);
     TEST_ASSERT_NOT_NULL(_fullpath(expected, "SRC.BIN", sizeof(expected)));
-    TEST_ASSERT_EQUAL_STRING(expected, handle->tail->data);
+    TEST_ASSERT_EQUAL_STRING(expected, handle->root.child->child->data);
 }
 
 /* A root base already includes its separator. D . creates no entries. */
@@ -652,7 +654,11 @@ static void string_empty_tree(void)
 {
     TEST_ASSERT_EQUAL_INT(MKTREE_OK,
         mktree_create_from_string(&handle, "D .", "\\", DIR_PATH));
-    TEST_ASSERT_NULL(handle->head);
+    TEST_ASSERT_EQUAL_PTR(handle->destination, handle->root.path);
+    TEST_ASSERT_EQUAL_INT(DIRECTORY_ENTRY, handle->root.kind);
+    TEST_ASSERT_EQUAL_UINT32(0, handle->root.line);
+    TEST_ASSERT_NULL(handle->root.next);
+    TEST_ASSERT_NULL(handle->root.child);
     TEST_ASSERT_NOT_NULL(mktree_path(handle));
     TEST_ASSERT_FALSE(mktree_has_errors(handle));
 }
@@ -709,8 +715,8 @@ static void lifecycle(void)
     for (i = 0; i < 2; ++i) {
         TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
         TEST_ASSERT_EQUAL_INT(TREE_WRITTEN, handle->state);
-        TEST_ASSERT_EQUAL_UINT32(6, handle->tail->size);
-        TEST_ASSERT_EQUAL_HEX32(0xfb6fd194UL, handle->tail->crc32);
+        TEST_ASSERT_EQUAL_UINT32(6, handle->root.child->child->size);
+        TEST_ASSERT_EQUAL_HEX32(0xfb6fd194UL, handle->root.child->child->crc32);
         TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE,
             mktree_write(handle, MKTREE_REPLACE));
         TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
@@ -999,13 +1005,13 @@ static void replace_with_copy(void)
     TEST_ASSERT_EQUAL_UINT(0, _dos_getfileattr(DIR_PATH, &attr));
     TEST_ASSERT_TRUE(attr & _A_HIDDEN);
     TEST_ASSERT_EQUAL_INT(-1, access(FILE_PATH, 0));
-    TEST_ASSERT_EQUAL_HEX32(0x352441c2UL, handle->tail->crc32);
-    TEST_ASSERT_EQUAL_UINT32(3, handle->tail->size);
+    TEST_ASSERT_EQUAL_HEX32(0x352441c2UL, handle->root.child->child->crc32);
+    TEST_ASSERT_EQUAL_UINT32(3, handle->root.child->child->size);
     TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
     template_file("");
     TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
-    TEST_ASSERT_EQUAL_HEX32(0, handle->tail->crc32);
-    TEST_ASSERT_EQUAL_UINT32(0, handle->tail->size);
+    TEST_ASSERT_EQUAL_HEX32(0, handle->root.child->child->crc32);
+    TEST_ASSERT_EQUAL_UINT32(0, handle->root.child->child->size);
     TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
 }
 

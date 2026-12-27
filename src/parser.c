@@ -17,7 +17,7 @@ struct parser {
     MkTree *tree;
     const char *base_dir;
     size_t base_length;
-    const char *directory;
+    struct entry *directory;
     unsigned long number;
     size_t length;
     char pending_eol;
@@ -341,15 +341,35 @@ static const char *parse_content(struct parser *parser, struct entry *item,
     return read_properties(rest, &item->props);
 }
 
-/* Retain a record and its variable-length data in one allocation. */
-static int append_entry(MkTree *tree, const struct entry *item)
+/* Find an immediate child by absolute path, or the link where a new
+ * sibling belongs. The returned link is owned by the tree.
+ */
+static struct entry **child_slot(struct entry *parent, const char *path)
 {
+    struct entry **slot = &parent->child;
+
+    while (*slot && stricmp((*slot)->path, path))
+        slot = &(*slot)->next;
+    return slot;
+}
+
+/* Append one unique child with its payload in a single allocation.
+ * A new directory becomes the target of subsequent file records.
+ */
+static int append_entry(struct parser *parser, struct entry *parent,
+    const struct entry *item)
+{
+    struct entry **slot = child_slot(parent, item->path);
     size_t size = strlen(item->path) + 1;
     size_t bytes = item->data ? (size_t)item->count : 0;
-    struct entry *entry = malloc(sizeof(*entry) + size + bytes);
+    struct entry *entry;
 
+    if (*slot)
+        return record_error(parser->tree, item->line,
+            "duplicate destination path");
+    entry = malloc(sizeof(*entry) + size + bytes);
     if (!entry)
-        return memory_error(tree);
+        return memory_error(parser->tree);
     *entry = *item;
     entry->path = (char *)(entry + 1);
     memcpy(entry->path, item->path, size);
@@ -357,33 +377,18 @@ static int append_entry(MkTree *tree, const struct entry *item)
         entry->data = entry->path + size;
         memcpy(entry->data, item->data, bytes);
     }
-    entry->prev = tree->tail;
-    if (tree->tail)
-        tree->tail->next = entry;
-    else
-        tree->head = entry;
-    tree->tail = entry;
+    *slot = entry;
+    if (entry->kind == DIRECTORY_ENTRY)
+        parser->directory = entry;
     return MKTREE_OK;
-}
-
-/* Match DOS and OS/2 paths without regard to case. */
-static int known_path(const MkTree *tree, const char *path)
-{
-    const struct entry *entry;
-
-    for (entry = tree->tail; entry; entry = entry->prev) {
-        if (stricmp(entry->path, path) == 0)
-            return entry->kind == DIRECTORY_ENTRY ? 1 : -1;
-    }
-    return 0;
 }
 
 /* Directory paths always start at the root, never at the previous D. */
 static const char *parse_directory(MkTree *tree, struct entry *item,
-    char *path)
+    char *path, struct entry **parent)
 {
-    char *parent;
-    size_t root = strlen(tree->destination);
+    char *slash;
+    size_t root = strlen(tree->root.path);
 
     item->kind = DIRECTORY_ENTRY;
     if (!strncmp(path, HIDDEN_PREFIX, sizeof(HIDDEN_PREFIX) - 1)) {
@@ -394,15 +399,18 @@ static const char *parse_directory(MkTree *tree, struct entry *item,
         return "invalid relative directory path";
     if (root + 1 + strlen(path) >= _MAX_PATH)
         return "destination path is too long";
-    strcpy(item->path, tree->destination);
+    strcpy(item->path, tree->root.path);
     item->path[root] = '\\';
     strcpy(item->path + root + 1, path);
-    parent = strrchr(item->path + root + 1, '\\');
-    if (parent) {
-        *parent = 0;
-        if (known_path(tree, item->path) != 1)
+    *parent = &tree->root;
+    path = item->path + root + 1;
+    while ((slash = strchr(path, '\\')) != NULL) {
+        *slash = 0;
+        *parent = *child_slot(*parent, item->path);
+        *slash = '\\';
+        if (!*parent || (*parent)->kind != DIRECTORY_ENTRY)
             return "parent directory must be declared first";
-        *parent = '\\';
+        path = slash + 1;
     }
     return NULL;
 }
@@ -417,12 +425,12 @@ static int parse_record(struct parser *parser, char *line)
     char source[_MAX_PATH];
     char *content;
     const char *error;
-    int rc;
+    struct entry *parent = parser->directory;
 
     if (parser->empty_tree)
         return record_error(tree, number, "D . must stand alone");
     if (!strcmp(line, "D .")) {
-        if (tree->head)
+        if (tree->root.child)
             return record_error(tree, number, "D . must stand alone");
         parser->empty_tree = 1;
         return MKTREE_OK;
@@ -430,11 +438,11 @@ static int parse_record(struct parser *parser, char *line)
     item.line = number;
     item.path = path;
     if (!strncmp(line, "D ", 2)) {
-        error = parse_directory(tree, &item, line + 2);
+        error = parse_directory(tree, &item, line + 2, &parent);
     } else if (!strncmp(line, "F ", 2)) {
-        if (!parser->directory)
+        if (!parent)
             return record_error(tree, number, "F requires a preceding D");
-        strcpy(path, parser->directory);
+        strcpy(path, parent->path);
         error = file_destination(line + 2, path, sizeof(path), &content);
         if (!error)
             error = parse_content(parser, &item, content, source);
@@ -443,25 +451,27 @@ static int parse_record(struct parser *parser, char *line)
     }
     if (error)
         return record_error(tree, number, error);
-    if (known_path(tree, path))
-        return record_error(tree, number, "duplicate destination path");
-    rc = append_entry(tree, &item);
-    if (!rc && item.kind == DIRECTORY_ENTRY)
-        parser->directory = tree->tail->path;
-    return rc;
+    return append_entry(parser, parent, &item);
 }
 
-/* Release complete or partially parsed records owned by this handle. */
-void free_entries(MkTree *tree)
+/* Release descendants before their parent, keeping the parent itself. */
+static void free_children(struct entry *parent)
 {
     struct entry *entry;
 
-    while (tree->head) {
-        entry = tree->head;
-        tree->head = entry->next;
+    while (parent->child) {
+        entry = parent->child;
+        parent->child = entry->next;
+        if (entry->child)
+            free_children(entry);
         free(entry);
     }
-    tree->tail = NULL;
+}
+
+/* Drop complete or partial records without freeing the embedded root. */
+void free_entries(MkTree *tree)
+{
+    free_children(&tree->root);
 }
 
 /* Count blank lines too. Parsed entries own all retained record data. */
@@ -521,7 +531,7 @@ static int parser_feed(struct parser *parser, const char *data,
         return MKTREE_OK;
     if (parser->length)
         return finish_record(parser);
-    if (!parser->empty_tree && !parser->tree->head)
+    if (!parser->empty_tree && !parser->tree->root.child)
         return record_error(parser->tree, 1, "empty template");
     return MKTREE_OK;
 }

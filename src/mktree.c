@@ -82,6 +82,8 @@ static int prepare_destination(MkTree **out, const char *dest)
     *out = tree = calloc(1, sizeof(MkTree));
     if (!tree)
         return MKTREE_ERR_NOMEM;
+    tree->root.kind = DIRECTORY_ENTRY;
+    tree->root.path = tree->destination;
     if (!dest) {
         tree->automatic = 1;
         return choose_destination(tree);
@@ -363,31 +365,38 @@ static int create_directory(MkTree *tree, const struct entry *entry)
 /* Check every copy source before creating or clearing the destination.
  * Close each stream immediately to bound DOS descriptor usage.
  */
-static int check_sources(MkTree *tree)
+static int check_sources(MkTree *tree, const struct entry *dir)
 {
-    struct entry *entry;
+    const struct entry *entry;
     FILE *source;
+    int rc;
 
-    for (entry = tree->head; entry; entry = entry->next) {
-        if (entry->kind != COPY_FILE)
-            continue;
-        source = fopen(entry->data, "rb");
-        if (!source || fclose(source))
-            return source_error(tree, entry->data, errno);
+    for (entry = dir->child; entry; entry = entry->next) {
+        if (entry->kind == DIRECTORY_ENTRY) {
+            rc = check_sources(tree, entry);
+            if (rc)
+                return rc;
+        } else if (entry->kind == COPY_FILE) {
+            source = fopen(entry->data, "rb");
+            if (!source || fclose(source))
+                return source_error(tree, entry->data, errno);
+        }
     }
     return MKTREE_OK;
 }
 
-/* Write in template order. Leave any partial output for inspection. */
-static int write_entries(MkTree *tree)
+/* Create parents before descendants, stopping at the first error. */
+static int write_entries(MkTree *tree, struct entry *dir)
 {
     struct entry *entry;
     int rc;
 
-    for (entry = tree->head; entry; entry = entry->next) {
-        if (entry->kind == DIRECTORY_ENTRY)
+    for (entry = dir->child; entry; entry = entry->next) {
+        if (entry->kind == DIRECTORY_ENTRY) {
             rc = create_directory(tree, entry);
-        else
+            if (!rc)
+                rc = write_entries(tree, entry);
+        } else
             rc = create_file(tree, entry);
         if (rc)
             return rc;
@@ -408,23 +417,25 @@ int mktree_write(MkTree *tree, MkTreeWriteMode mode)
         return state_error(tree);
     if (mode != MKTREE_NEW && mode != MKTREE_EMPTY && mode != MKTREE_REPLACE)
         return mode_error(tree);
-    rc = check_sources(tree);
+    rc = check_sources(tree, &tree->root);
     if (!rc)
         rc = fs_prepare(tree, mode);
     if (!rc)
-        rc = write_entries(tree);
+        rc = write_entries(tree, &tree->root);
     if (!rc)
         tree->state = TREE_WRITTEN;
     return rc;
 }
 
 /* Try every described entry child-first, preserving the first result. */
-static int remove_entries(MkTree *tree)
+static int remove_entries(MkTree *tree, const struct entry *dir)
 {
-    struct entry *entry;
+    const struct entry *entry;
     int rc = MKTREE_OK;
 
-    for (entry = tree->tail; entry; entry = entry->prev) {
+    for (entry = dir->child; entry; entry = entry->next) {
+        if (entry->child && remove_entries(tree, entry))
+            rc = MKTREE_ERR_REMOVE;
         if (delete_entry(entry)) {
             removal_error(tree, entry->path, errno);
             rc = MKTREE_ERR_REMOVE;
@@ -445,7 +456,7 @@ int mktree_remove(MkTree *tree)
     if (tree->state == TREE_INVALID || tree->state == TREE_FAILED ||
         (tree->state == TREE_PREPARED && tree->automatic))
         return state_error(tree);
-    rc = remove_entries(tree);
+    rc = remove_entries(tree, &tree->root);
     if (!rc)
         rc = fs_finish(tree);
     tree->state = rc ? TREE_FAILED : TREE_PREPARED;
