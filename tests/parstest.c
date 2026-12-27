@@ -144,16 +144,21 @@ static void date_and_time(void)
 /* Reject every bad record in isolation, retaining the line context. */
 static void reject_records(const char * const *cases)
 {
-    const char *directory;
+    struct parser parser;
     char line[128];
 
     for (; *cases; ++cases) {
-        directory = NULL;
+        memset(&parser, 0, sizeof(parser));
+        parser.tree = &tree;
+        parser.base_dir = "C:\\TESTS\\";
+        parser.base_length = strlen(parser.base_dir);
+        parser.number = 1;
         strcpy(line, "D T");
-        TEST_ASSERT_EQUAL_INT(0, parse_record(&tree, line, 1, &directory));
+        TEST_ASSERT_EQUAL_INT(0, parse_record(&parser, line));
+        parser.number = 2;
         strcpy(line, *cases);
         TEST_ASSERT_EQUAL_INT_MESSAGE(MKTREE_ERR_INVALID_TEMPLATE,
-            parse_record(&tree, line, 2, &directory), *cases);
+            parse_record(&parser, line), *cases);
         TEST_ASSERT_TRUE(mktree_has_errors(&tree));
         free_entries(&tree);
         mktree_reset_errors(&tree);
@@ -216,14 +221,10 @@ static void embedded_terminators(void)
 /* Reject a record longer than the available scratch space. */
 static void record_limit(void)
 {
-    char line[4];
+    char line[BUFFER_SIZE];
 
-    input = tmpfile();
-    TEST_ASSERT_NOT_NULL(input);
-    fputs("abc\nabcd", input);
-    rewind(input);
-    TEST_ASSERT_EQUAL_INT(1, read_record(input, line, sizeof(line)));
-    TEST_ASSERT_EQUAL_INT(-1, read_record(input, line, sizeof(line)));
+    memset(line, 'A', sizeof(line));
+    parse_bytes(line, sizeof(line), MKTREE_ERR_INVALID_TEMPLATE);
 }
 
 /* The destination must not contain the input template. */
@@ -237,6 +238,7 @@ static void protected_template(void)
 /* Reject output and source paths that exceed the platform limit. */
 static void path_limits(void)
 {
+    struct parser parser = { 0 };
     char source[_MAX_PATH + 1];
     char path[5] = "A";
     char record[] = "ABC \"\"";
@@ -246,7 +248,10 @@ static void path_limits(void)
         &content));
     memset(source, 'a', sizeof(source) - 1);
     source[sizeof(source) - 1] = 0;
-    TEST_ASSERT_NOT_NULL(resolve_source(&tree, source, strlen(source),
+    parser.tree = &tree;
+    parser.base_dir = "C:\\TESTS\\";
+    parser.base_length = strlen(parser.base_dir);
+    TEST_ASSERT_NOT_NULL(resolve_source(&parser, source, strlen(source),
         tree.destination));
     TEST_ASSERT_FALSE(normalize_path(source));
     source[_MAX_PATH - 1] = 0;

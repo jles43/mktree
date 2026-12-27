@@ -75,7 +75,7 @@ static int add_error(MkTree *tree, int code, ...)
 int argument_error(MkTree *tree)
 {
     return add_error(tree, MKTREE_ERR_INVALID_ARGUMENT,
-        "Expected a template path and a nonempty or NULL destination");
+        "Missing template or empty path argument");
 }
 
 /* Limit the displayed input to keep diagnostics bounded on DOS. */

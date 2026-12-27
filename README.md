@@ -5,6 +5,16 @@ Originally written by Jauhen Leskavetz for FILECAT. See LICENSE for GPL v3.
 
 Build with Open Watcom 1.9 using `wmake TARGET=DOS` or `wmake TARGET=OS2`.
 
+## Template input
+
+Each record may contain up to 4095 bytes. CR, LF, CRLF and LFCR delimit
+records. A final line ending is optional. A DOS EOF byte is allowed only
+at the end. Blank lines are ignored. Use a single `D .` record to describe
+an empty destination. An empty template is invalid.
+
+The library uses shared parsing buffers. Serialize library calls in
+multithreaded tests, including calls involving separate tree handles.
+
 ## Functional tests
 
 From the project root on DOS or OS/2, run `wmake TARGET=DOS test` or

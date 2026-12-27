@@ -42,6 +42,7 @@ struct MkTree {
 
 /* Parse first, then traverse the same list in either direction. */
 int parse_template(MkTree *tree, FILE *input);
+int parse_string(MkTree *tree, const char *data, const char *base_dir);
 void free_entries(MkTree *tree);
 int process_tree(MkTree *tree, int deleting);
 

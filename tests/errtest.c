@@ -72,7 +72,7 @@ static void preparation_errors(void)
 {
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT, argument_error(&tree));
     check_last(MKTREE_ERR_INVALID_ARGUMENT,
-        "Expected a template path and a nonempty or NULL destination");
+        "Missing template or empty path argument");
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH, path_error(&tree, "bad"));
     check_last(MKTREE_ERR_INVALID_PATH, "bad: invalid path");
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ALREADY_EXISTS, collision_error(&tree));

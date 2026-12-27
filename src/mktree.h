@@ -3,6 +3,12 @@
 
 #include <stdio.h>
 
+/*
+ * MKTREE is intended for single-threaded use. Thread safety and
+ * reentrancy are not guaranteed. Constructors share static buffers
+ * and must never overlap, even for different handles. Synchronize
+ * library calls in multithreaded tests. Prepared trees may coexist.
+ */
 typedef struct MkTree MkTree;
 
 /*
@@ -45,6 +51,10 @@ typedef enum {
  * selects an unused 8.3 name under the current directory. The name
  * remains fixed across write/remove cycles and is not reserved.
  *
+ * Records contain at most 4095 bytes excluding CR, LF, CRLF or LFCR.
+ * A DOS EOF byte is allowed only at the end. Blank lines are ignored.
+ * Use D . alone for an empty tree. Empty templates are invalid.
+ *
  * D paths start at the destination. F names belong to the last D.
  * Reject destinations containing the template or a copy source.
  * Store copy source paths only. Source data is read at write time.
@@ -65,9 +75,10 @@ int mktree_create(
     const char *destination);
 
 /*
- * Prepare a tree from a null-terminated string with LF or CRLF lines.
+ * Prepare a tree from a null-terminated string. Errors use <string>.
  * Resolve relative copy source paths against base_dir, or the current
- * directory if base_dir is NULL. The input string is not retained.
+ * directory if base_dir is NULL. The base need not exist.
+ * Neither input string is retained.
  */
 int mktree_create_from_string(
     MkTree **tree,

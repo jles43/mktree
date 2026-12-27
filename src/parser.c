@@ -8,30 +8,22 @@
 
 #define HIDDEN_PREFIX "hidden "
 
-/* Read one record. Return 1, 0 at EOF, or -1 on invalid input. */
-static int read_record(FILE *input, char *line, size_t capacity)
-{
-    size_t length = 0;
-    int ch;
+#define BUFFER_SIZE 4096
 
-    while ((ch = fgetc(input)) != EOF && ch != '\n') {
-        if (ch == 0x1a) {
-            ch = fgetc(input);
-            if (ch != EOF)
-                return -1;
-            break;
-        }
-        if (ch == '\0' || length == capacity - 1)
-            return -1;
-        line[length++] = (char)ch;
-    }
-    if (ch == EOF && (ferror(input) || length == 0))
-        return ferror(input) ? -1 : 0;
-    if (length > 0 && line[length - 1] == '\r')
-        --length;
-    line[length] = '\0';
-    return 1;
-}
+static char input_buffer[BUFFER_SIZE];
+static char line_buffer[BUFFER_SIZE];
+
+struct parser {
+    MkTree *tree;
+    const char *base_dir;
+    size_t base_length;
+    const char *directory;
+    unsigned long number;
+    size_t length;
+    char pending_eol;
+    int dos_eof;
+    int empty_tree;
+};
 
 /* Validate a relative path and convert separators in place. */
 static int normalize_path(char *path)
@@ -277,32 +269,31 @@ static int inside_destination(const MkTree *tree, const char *path)
 }
 
 /* Resolve a source relative to the template without opening it. */
-static const char *resolve_source(const MkTree *tree, char *source,
+static const char *resolve_source(const struct parser *parser, char *source,
     size_t length, char *result)
 {
     char path[_MAX_PATH];
-    const char *base = tree->template_path;
     size_t prefix = 0;
     size_t i;
 
     if (source[0] != '\\' && source[0] != '/' &&
         (length < 2 || source[1] != ':'))
-        prefix = strrchr(base, '\\') + 1 - base;
+        prefix = parser->base_length;
     if (length >= sizeof(path) - prefix)
         return "copy source path is too long";
-    memcpy(path, base, prefix);
+    memcpy(path, parser->base_dir, prefix);
     for (i = 0; i < length; ++i)
         path[prefix + i] = source[i] == '/' ? '\\' : source[i];
     path[prefix + length] = 0;
     if (!_fullpath(result, path, _MAX_PATH))
         return "invalid copy source path";
-    if (inside_destination(tree, result))
+    if (inside_destination(parser->tree, result))
         return "copy source inside destination";
     return NULL;
 }
 
 /* Decode the payload in scratch space and leave file I/O to the writer. */
-static const char *parse_content(MkTree *tree, struct entry *item,
+static const char *parse_content(struct parser *parser, struct entry *item,
     char *content, char *source_path)
 {
     char *rest;
@@ -331,7 +322,7 @@ static const char *parse_content(MkTree *tree, struct entry *item,
         rest = read_copy_path(content + 4, &source, &length);
         if (!rest)
             return "expected copy source path";
-        error = resolve_source(tree, source, length, source_path);
+        error = resolve_source(parser, source, length, source_path);
         if (error)
             return error;
         item->data = source_path;
@@ -417,9 +408,10 @@ static const char *parse_directory(MkTree *tree, struct entry *item,
 }
 
 /* Parse one nonempty record and update the current directory on D. */
-static int parse_record(MkTree *tree, char *line, unsigned long number,
-    const char **directory)
+static int parse_record(struct parser *parser, char *line)
 {
+    MkTree *tree = parser->tree;
+    unsigned long number = parser->number;
     struct entry item = { 0 };
     char path[_MAX_PATH];
     char source[_MAX_PATH];
@@ -427,17 +419,25 @@ static int parse_record(MkTree *tree, char *line, unsigned long number,
     const char *error;
     int rc;
 
+    if (parser->empty_tree)
+        return record_error(tree, number, "D . must stand alone");
+    if (!strcmp(line, "D .")) {
+        if (tree->head)
+            return record_error(tree, number, "D . must stand alone");
+        parser->empty_tree = 1;
+        return MKTREE_OK;
+    }
     item.line = number;
     item.path = path;
     if (!strncmp(line, "D ", 2)) {
         error = parse_directory(tree, &item, line + 2);
     } else if (!strncmp(line, "F ", 2)) {
-        if (!*directory)
+        if (!parser->directory)
             return record_error(tree, number, "F requires a preceding D");
-        strcpy(path, *directory);
+        strcpy(path, parser->directory);
         error = file_destination(line + 2, path, sizeof(path), &content);
         if (!error)
-            error = parse_content(tree, &item, content, source);
+            error = parse_content(parser, &item, content, source);
     } else {
         error = "expected D [hidden] path or F name content";
     }
@@ -447,7 +447,7 @@ static int parse_record(MkTree *tree, char *line, unsigned long number,
         return record_error(tree, number, "duplicate destination path");
     rc = append_entry(tree, &item);
     if (!rc && item.kind == DIRECTORY_ENTRY)
-        *directory = tree->tail->path;
+        parser->directory = tree->tail->path;
     return rc;
 }
 
@@ -464,29 +464,103 @@ void free_entries(MkTree *tree)
     tree->tail = NULL;
 }
 
-/* Validate all records before allowing any change to the destination. */
+/* Count blank lines too. Parsed entries own all retained record data. */
+static int finish_record(struct parser *parser)
+{
+    ++parser->number;
+    if (!parser->length)
+        return MKTREE_OK;
+    line_buffer[parser->length] = 0;
+    parser->length = 0;
+    return parse_record(parser, line_buffer);
+}
+
+/* Pair unlike adjacent terminators once, even across block boundaries. */
+static int end_line(struct parser *parser, char ch)
+{
+    if (parser->pending_eol && parser->pending_eol != ch) {
+        parser->pending_eol = 0;
+        return MKTREE_OK;
+    }
+    parser->pending_eol = ch;
+    return finish_record(parser);
+}
+
+/* Consume a borrowed block. NULL is valid at length zero. Keep a partial
+ * line until the last block and stop at the first malformed record.
+ */
+static int parser_feed(struct parser *parser, const char *data,
+    size_t length, int last)
+{
+    size_t i;
+    int rc;
+    char ch;
+
+    for (i = 0; i < length; ++i) {
+        ch = data[i];
+        if (parser->dos_eof || !ch)
+            return record_error(parser->tree, parser->number + 1,
+                "unexpected data after DOS EOF or embedded NUL");
+        if (ch == '\x1a') {
+            parser->dos_eof = 1;
+            continue;
+        }
+        if (ch == '\r' || ch == '\n') {
+            rc = end_line(parser, ch);
+            if (rc)
+                return rc;
+            continue;
+        }
+        parser->pending_eol = 0;
+        if (parser->length == sizeof(line_buffer) - 1)
+            return record_error(parser->tree, parser->number + 1,
+                "record too long");
+        line_buffer[parser->length++] = ch;
+    }
+    if (!last)
+        return MKTREE_OK;
+    if (parser->length)
+        return finish_record(parser);
+    if (!parser->empty_tree && !parser->tree->head)
+        return record_error(parser->tree, 1, "empty template");
+    return MKTREE_OK;
+}
+
+/* Borrow the absolute base directory, including its final separator. */
+int parse_string(MkTree *tree, const char *data, const char *base_dir)
+{
+    struct parser parser = { 0 };
+
+    parser.tree = tree;
+    parser.base_dir = base_dir;
+    parser.base_length = strlen(base_dir);
+    return parser_feed(&parser, data, strlen(data), 1);
+}
+
+/* Read binary blocks from a borrowed stream, including a final empty
+ * block for exact multiples. Never commit a partial line on I/O error.
+ */
 int parse_template(MkTree *tree, FILE *input)
 {
-    char line[4096];
-    const char *directory = NULL;
-    unsigned long number = 0;
-    int result;
+    struct parser parser = { 0 };
+    const char *slash = strrchr(tree->template_path, '\\');
+    size_t count;
+    int rc;
+    int last;
 
-    if (!tree->destination[0] || !strrchr(tree->template_path, '\\'))
+    if (!tree->destination[0] || !slash)
         return MKTREE_ERR_INVALID_PATH;
     if (inside_destination(tree, tree->template_path))
         return record_error(tree, 0, "template inside destination");
-    while ((result = read_record(input, line, sizeof(line))) != 0) {
-        ++number;
-        if (result < 0 && ferror(input))
+    parser.tree = tree;
+    parser.base_dir = tree->template_path;
+    parser.base_length = slash + 1 - tree->template_path;
+    do {
+        count = fread(input_buffer, 1, sizeof(input_buffer), input);
+        if (ferror(input))
             return source_error(tree, tree->template_path, errno);
-        if (result < 0)
-            return record_error(tree, number, "invalid or overlong line");
-        if (*line) {
-            result = parse_record(tree, line, number, &directory);
-            if (result)
-                return result;
-        }
-    }
-    return MKTREE_OK;
+        last = feof(input);
+        rc = parser_feed(&parser, input_buffer, count, last);
+    } while (!rc && !last);
+    return rc;
 }
