@@ -218,10 +218,49 @@ static void lifecycle_errors(void)
     check_last(MKTREE_ERR_WRITE, "case.tre:17: out: failed");
 }
 
+/* Verify code, width and signedness for all comparison diagnostics. */
+static void verification_errors(void)
+{
+    struct entry item = { 0 };
+
+    item.path = "X";
+    item.kind = TEXT_FILE;
+    item.size = 0xffffffffUL;
+    item.crc32 = 0xabcdef01UL;
+    item.props.attributes = _A_HIDDEN | _A_SYSTEM;
+    item.props.date = 0x585d;
+    item.props.time = 0x645c;
+    missing_error(&tree, item.path);
+    check_last(MKTREE_ERR_NOT_FOUND, "X: not found");
+    extra_error(&tree, item.path, 1);
+    check_last(MKTREE_ERR_UNEXPECTED_ENTRY, "X: unexpected directory");
+    type_error(&tree, &item);
+    check_last(MKTREE_ERR_TYPE, "X: expected file, found directory");
+    size_error(&tree, &item, 2147483648UL);
+    check_last(MKTREE_ERR_SIZE,
+        "X: size mismatch (expected 4294967295, found 2147483648)");
+    crc_error(&tree, &item, 1);
+    check_last(MKTREE_ERR_CRC,
+        "X: CRC32 mismatch (expected ABCDEF01, found 00000001)");
+    attributes_error(&tree, &item, 0);
+    check_last(MKTREE_ERR_ATTRIBUTES,
+        "X: attributes mismatch (expected HS, found -)");
+    attributes_error(&tree, &item, _A_RDONLY);
+    check_last(MKTREE_ERR_ATTRIBUTES,
+        "X: attributes mismatch (expected HS, found R)");
+    date_error(&tree, &item, 0x21);
+    check_last(MKTREE_ERR_DATE,
+        "X: date mismatch (expected 2024-02-29, found 1980-01-01)");
+    time_error(&tree, &item, 0);
+    check_last(MKTREE_ERR_TIME,
+        "X: time mismatch (expected 12:34:56, found 00:00:00)");
+}
+
 /* Run the diagnostic suite and propagate failures to the shell. */
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(verification_errors);
     RUN_TEST(lifecycle_errors);
     RUN_TEST(preparation_errors);
     RUN_TEST(open_errors);

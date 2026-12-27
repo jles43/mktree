@@ -82,6 +82,8 @@ the following executables from the target build directory.
 - `ERRTEST.EXE` checks diagnostics and error list management.
 - `TREETEST.EXE` checks file operations and cleanup. It needs a writable
   working directory and refuses to reuse an existing `UTTREE` directory.
+- `VERITEST.EXE` checks verification, repeated scans and partial search
+  failures. It reserves `UTVERIFY` in the working directory.
 
 The parser and diagnostics suites use Unity Memory to detect leaks and
 inject allocation failures.

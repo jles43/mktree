@@ -217,6 +217,7 @@ void tearDown(void)
         return;
     _dos_setfileattr(FILE_PATH, _A_NORMAL);
     unlink(FILE_PATH);
+    _dos_setfileattr(SOURCE, _A_NORMAL);
     unlink(SOURCE);
     _dos_setfileattr(DIR_PATH, _A_NORMAL);
     rmdir(DIR_PATH);
@@ -1015,10 +1016,37 @@ static void replace_with_copy(void)
     TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
 }
 
+/* Count every immediate child, allowing enumeration to continue. */
+static int count_child(void *context, const char *path,
+    const struct find_t *item)
+{
+    unsigned *count = context;
+
+    (void)path;
+    (void)item;
+    ++*count;
+    return 1;
+}
+
+/* Return hidden and system entries but skip dots and descendants. */
+static void scan_level(void)
+{
+    unsigned count = 0;
+
+    template_file("data");
+    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(SOURCE, _A_SYSTEM));
+    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
+    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(DIR_PATH, _A_HIDDEN));
+    TEST_ASSERT_EQUAL_INT(0, fs_scan(&tree, ROOT, count_child, &count));
+    TEST_ASSERT_EQUAL_UINT(2, count);
+}
+
 /* Run file-system tests and propagate failures to the shell. */
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(scan_level);
     RUN_TEST(replace_with_copy);
     RUN_TEST(disappearing_source);
     RUN_TEST(copy_read_errors);
