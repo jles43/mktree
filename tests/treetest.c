@@ -4,7 +4,9 @@
 #include <io.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "unity.h"
+#include "internal.h"
 
 #define ROOT "UTTREE"
 #define DIR_PATH ROOT "\\SUB"
@@ -32,7 +34,8 @@ static unsigned test_setattr(const char *path, unsigned attr)
 
 enum fault {
     NONE, WRITE_FAIL, CLOCK_FAIL, READ_TIME_FAIL, SET_TIME_FAIL,
-    STREAM_FAIL, CLOSE_FAIL
+    STREAM_FAIL, CLOSE_FAIL, ALLOC_FAIL, BAD_INPUT, BAD_DEST,
+    LOOKUP_FAIL, OCCUPIED
 };
 static enum fault fault;
 
@@ -56,7 +59,32 @@ static void test_date(struct dosdate_t *date)
         _dos_getdate(date);
 }
 
+/* Select the input or destination path for a simulated failure. */
+static char *test_path(char *out, const char *path, size_t size)
+{
+    int input = !strcmp(path, SOURCE);
+
+    if (fault == (input ? BAD_INPUT : BAD_DEST))
+        return NULL;
+    return _fullpath(out, path, size);
+}
+
+/* Simulate exhausted names or a failed directory lookup. */
+static int test_stat(const char *path, struct stat *info)
+{
+    if (fault == OCCUPIED)
+        return 0;
+    if (fault == LOOKUP_FAIL) {
+        errno = EIO;
+        return -1;
+    }
+    return stat(path, info);
+}
+
 /* Only the translation unit under test sees these failures. */
+#define _fullpath test_path
+#define stat(p,s) test_stat(p,s)
+#define calloc(n,s) (fault == ALLOC_FAIL ? NULL : calloc(n,s))
 #define fclose test_close
 #define fdopen(d,m) (fault == STREAM_FAIL ? NULL : fdopen(d,m))
 #define fputc(c,f) (fault == WRITE_FAIL ? EOF : fputc(c,f))
@@ -78,8 +106,12 @@ static void test_date(struct dosdate_t *date)
 #undef _dos_getftime
 #undef _dos_setftime
 #undef unlink
+#undef calloc
+#undef stat
+#undef _fullpath
 
 static MkTree tree;
+static MkTree *handle;
 static struct entry dir, file;
 static int owned;
 static FILE *stream;
@@ -114,6 +146,8 @@ void tearDown(void)
     if (stream)
         fclose(stream);
     stream = NULL;
+    mktree_release(handle);
+    handle = NULL;
     mktree_reset_errors(&tree);
     if (!owned)
         return;
@@ -368,10 +402,141 @@ static void ordinary_unlink_failure(void)
     TEST_ASSERT_EQUAL_INT(0, access(FILE_PATH, 0));
 }
 
+/* Create a private template for constructor tests. */
+static void template_file(const char *text)
+{
+    stream = fopen(SOURCE, "wb");
+    TEST_ASSERT_NOT_NULL(stream);
+    TEST_ASSERT_TRUE(fputs(text, stream) >= 0);
+    TEST_ASSERT_EQUAL_INT(0, fflush(stream));
+    fclose(stream);
+    stream = NULL;
+}
+
+/* Return a releasable failed handle whose path stays unavailable. */
+static void expect_failure(const char *path, const char *dest, int code)
+{
+    TEST_ASSERT_EQUAL_INT(code, mktree_create(&handle, path, dest));
+    TEST_ASSERT_NOT_NULL(handle);
+    TEST_ASSERT_TRUE(mktree_has_errors(handle));
+    TEST_ASSERT_NULL(mktree_path(handle));
+    mktree_reset_errors(handle);
+    TEST_ASSERT_NULL(mktree_path(handle));
+    mktree_release(handle);
+    handle = NULL;
+}
+
+/* Prepared records outlive the template and defer copy source I/O. */
+static void prepare_file(void)
+{
+    char path[_MAX_PATH];
+
+    template_file("D DATA\nF A copy MISS.BIN\n");
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK,
+        mktree_create(&handle, SOURCE, DIR_PATH "\\"));
+    TEST_ASSERT_EQUAL_INT(0, unlink(SOURCE));
+    TEST_ASSERT_FALSE(handle->automatic);
+    TEST_ASSERT_FALSE(mktree_has_errors(handle));
+    TEST_ASSERT_NOT_NULL(_fullpath(path, DIR_PATH, sizeof(path)));
+    TEST_ASSERT_EQUAL_STRING(path, mktree_path(handle));
+    TEST_ASSERT_NOT_NULL(handle->tail);
+    TEST_ASSERT_EQUAL_INT(COPY_FILE, handle->tail->kind);
+    TEST_ASSERT_NOT_NULL(_fullpath(path, ROOT "\\MISS.BIN", sizeof(path)));
+    TEST_ASSERT_EQUAL_STRING(path, handle->tail->data);
+    TEST_ASSERT_TRUE(access(DIR_PATH, 0) != 0);
+}
+
+/* Release must preserve existing destinations and their contents. */
+static void release_existing(void)
+{
+    template_file("D DATA\n");
+    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
+    TEST_ASSERT_NULL(create_file(&tree, &file));
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK, mktree_create(&handle, SOURCE, DIR_PATH));
+    mktree_release(handle);
+    handle = NULL;
+    check_bytes((const unsigned char *)"test", 4);
+}
+
+/* Check an automatic name without relying on a particular clock tick. */
+static void automatic_path(void)
+{
+    const char *path;
+    char expected[_MAX_PATH];
+    const char *name;
+
+    template_file("D DATA");
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK, mktree_create(&handle, SOURCE, NULL));
+    TEST_ASSERT_TRUE(handle->automatic);
+    path = mktree_path(handle);
+    TEST_ASSERT_NOT_NULL(path);
+    name = strrchr(path, '\\');
+    TEST_ASSERT_NOT_NULL(name);
+    ++name;
+    TEST_ASSERT_EQUAL_UINT(8, strlen(name));
+    TEST_ASSERT_NOT_NULL(_fullpath(expected, name, sizeof(expected)));
+    TEST_ASSERT_EQUAL_STRING(expected, path);
+    TEST_ASSERT_TRUE(access(path, 0) != 0);
+    TEST_ASSERT_EQUAL_PTR(path, mktree_path(handle));
+}
+
+/* Distinguish invalid arguments from failure to allocate the handle. */
+static void constructor_arguments(void)
+{
+    TEST_ASSERT_NULL(mktree_path(NULL));
+    mktree_release(NULL);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT,
+        mktree_create(NULL, SOURCE, DIR_PATH));
+    expect_failure(NULL, DIR_PATH, MKTREE_ERR_INVALID_ARGUMENT);
+    expect_failure("", DIR_PATH, MKTREE_ERR_INVALID_ARGUMENT);
+    expect_failure(SOURCE, "", MKTREE_ERR_INVALID_ARGUMENT);
+    fault = ALLOC_FAIL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_NOMEM,
+        mktree_create(&handle, SOURCE, DIR_PATH));
+    TEST_ASSERT_NULL(handle);
+}
+
+/* Close the template on failure and preserve the first error. */
+static void constructor_errors(void)
+{
+    expect_failure(SOURCE, DIR_PATH, MKTREE_ERR_NOT_FOUND);
+    template_file("D DATA\nF BAD hex GG");
+    fault = CLOSE_FAIL;
+    expect_failure(SOURCE, DIR_PATH, MKTREE_ERR_INVALID_TEMPLATE);
+    TEST_ASSERT_EQUAL_INT(0, unlink(SOURCE));
+    template_file("D DATA");
+    fault = CLOSE_FAIL;
+    expect_failure(SOURCE, DIR_PATH, MKTREE_ERR_READ);
+    expect_failure(SOURCE, ROOT, MKTREE_ERR_INVALID_TEMPLATE);
+    template_file("D DATA\nF A copy SUB\\A.BIN");
+    expect_failure(SOURCE, DIR_PATH, MKTREE_ERR_INVALID_TEMPLATE);
+    TEST_ASSERT_TRUE(access(DIR_PATH, 0) != 0);
+}
+
+/* A failed lookup must never be treated as an unused name. */
+static void destination_errors(void)
+{
+    fault = BAD_INPUT;
+    expect_failure(SOURCE, DIR_PATH, MKTREE_ERR_INVALID_PATH);
+    fault = BAD_DEST;
+    expect_failure(SOURCE, DIR_PATH, MKTREE_ERR_INVALID_PATH);
+    expect_failure(SOURCE, NULL, MKTREE_ERR_INVALID_PATH);
+    fault = LOOKUP_FAIL;
+    expect_failure(SOURCE, NULL, MKTREE_ERR_READ);
+    fault = OCCUPIED;
+    expect_failure(SOURCE, NULL, MKTREE_ERR_ALREADY_EXISTS);
+}
+
 /* Run file-system tests and propagate failures to the shell. */
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(prepare_file);
+    RUN_TEST(release_existing);
+    RUN_TEST(automatic_path);
+    RUN_TEST(constructor_arguments);
+    RUN_TEST(constructor_errors);
+    RUN_TEST(destination_errors);
     RUN_TEST(random_sequence);
     RUN_TEST(hex_content);
     RUN_TEST(repeated_cycles);

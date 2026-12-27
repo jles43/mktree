@@ -1,8 +1,23 @@
+#include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include "unity.h"
 #include "unity_memory.h"
 
 static int fail_fullpath;
+static int fail_read;
+
+/* Simulate a stream error when the reader reaches end of input. */
+static int test_error(FILE *fp)
+{
+    if (!fail_read)
+        return ferror(fp);
+    errno = EIO;
+    return 1;
+}
+
+#undef ferror
+#define ferror test_error
 
 /* Inject a runtime path failure only for the test that requests it. */
 static char *test_fullpath(char *buffer, const char *path, size_t size)
@@ -14,6 +29,7 @@ static char *test_fullpath(char *buffer, const char *path, size_t size)
 /* Exercise private helpers without exporting them from the parser. */
 #include "parser.c"
 #undef _fullpath
+#undef ferror
 
 static MkTree tree;
 static FILE *input;
@@ -22,7 +38,7 @@ static FILE *input;
 void setUp(void)
 {
     UnityMalloc_StartTest();
-    fail_fullpath = 0;
+    fail_fullpath = fail_read = 0;
     memset(&tree, 0, sizeof(tree));
     strcpy(tree.template_path, "C:\\TESTS\\CASE.TRE");
     strcpy(tree.destination, "C:\\TEST");
@@ -265,10 +281,19 @@ static void allocation_failure(void)
     TEST_ASSERT_NULL(tree.head->next);
 }
 
+/* A stream error is distinct from malformed template data. */
+static void read_failure(void)
+{
+    fail_read = 1;
+    parse("", MKTREE_ERR_READ);
+    TEST_ASSERT_TRUE(mktree_has_errors(&tree));
+}
+
 /* Run the parser suite and propagate failures to the shell. */
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(read_failure);
     RUN_TEST(directory_order);
     RUN_TEST(quoted_content);
     RUN_TEST(binary_content);

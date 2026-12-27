@@ -67,6 +67,34 @@ static void record_owns_text(void)
     check_last(MKTREE_ERR_INVALID_TEMPLATE, "case.tre:70000: bad record");
 }
 
+/* Validate messages for invalid arguments and destination selection. */
+static void preparation_errors(void)
+{
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT, argument_error(&tree));
+    check_last(MKTREE_ERR_INVALID_ARGUMENT,
+        "Expected a template path and a nonempty or NULL destination");
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH, path_error(&tree, "bad"));
+    check_last(MKTREE_ERR_INVALID_PATH, "bad: invalid path");
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ALREADY_EXISTS, collision_error(&tree));
+    check_last(MKTREE_ERR_ALREADY_EXISTS, "No unused destination name found");
+}
+
+/* Check template open failures independently of file system permissions. */
+static void open_errors(void)
+{
+    char text[256];
+
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_NOT_FOUND, open_error(&tree, ENOENT));
+    check_last(MKTREE_ERR_NOT_FOUND, "case.tre: not found");
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ACCESS_DENIED, open_error(&tree, EACCES));
+    check_last(MKTREE_ERR_ACCESS_DENIED, "case.tre: access denied");
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_NOMEM, open_error(&tree, ENOMEM));
+    check_last(MKTREE_ERR_NOMEM, "case.tre: out of memory");
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, open_error(&tree, EIO));
+    snprintf(text, sizeof(text), "case.tre: %s", strerror(EIO));
+    check_last(MKTREE_ERR_READ, text);
+}
+
 /* Use runtime descriptions so the test is independent of locale. */
 static void system_errors(void)
 {
@@ -171,6 +199,8 @@ static void allocation_failure(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(preparation_errors);
+    RUN_TEST(open_errors);
     RUN_TEST(record_owns_text);
     RUN_TEST(system_errors);
     RUN_TEST(attribute_error);
