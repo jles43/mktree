@@ -133,6 +133,7 @@ static void print_in_order(void)
 
     record_error(&tree, 1UL, "first");
     record_error(&tree, 2UL, "second");
+    mktree_print_errors(&tree, NULL);
     output = tmpfile();
     TEST_ASSERT_NOT_NULL(output);
     mktree_print_errors(&tree, output);
@@ -232,10 +233,16 @@ static void verification_errors(void)
     item.props.time = 0x645c;
     missing_error(&tree, item.path);
     check_last(MKTREE_ERR_NOT_FOUND, "X: not found");
+    extra_error(&tree, item.path, 0);
+    check_last(MKTREE_ERR_UNEXPECTED_ENTRY, "X: unexpected file");
     extra_error(&tree, item.path, 1);
     check_last(MKTREE_ERR_UNEXPECTED_ENTRY, "X: unexpected directory");
     type_error(&tree, &item);
     check_last(MKTREE_ERR_TYPE, "X: expected file, found directory");
+    item.kind = DIRECTORY_ENTRY;
+    type_error(&tree, &item);
+    check_last(MKTREE_ERR_TYPE, "X: expected directory, found file");
+    item.kind = TEXT_FILE;
     size_error(&tree, &item, 2147483648UL);
     check_last(MKTREE_ERR_SIZE,
         "X: size mismatch (expected 4294967295, found 2147483648)");

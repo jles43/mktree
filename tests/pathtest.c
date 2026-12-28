@@ -1,4 +1,6 @@
-#if defined(__LINUX__) || defined(__linux__)
+#include "internal.h"
+
+#ifdef MKTREE_LINUX
 #include <unistd.h>
 #else
 #include <direct.h>
@@ -6,7 +8,6 @@
 #include <string.h>
 
 #include "unity.h"
-#include "internal.h"
 
 static char result[_MAX_PATH];
 
@@ -28,7 +29,7 @@ static void expect(const char *input, const char *wanted)
     TEST_ASSERT_EQUAL_STRING(wanted, result);
 }
 
-#if defined(__LINUX__) || defined(__linux__)
+#ifdef MKTREE_LINUX
 /* Resolve dot components even at the end of an absolute path. */
 static void rooted_paths(void)
 {
@@ -160,7 +161,7 @@ static void limits(void)
     char path[_MAX_PATH + 1];
 
     memset(path, 'A', sizeof(path));
-#if defined(__LINUX__) || defined(__linux__)
+#ifdef MKTREE_LINUX
     path[0] = '/';
 #else
     memcpy(path, "C:\\", 3);
@@ -181,7 +182,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(rooted_paths);
     RUN_TEST(relative_paths);
-#if defined(__LINUX__) || defined(__linux__)
+#ifdef MKTREE_LINUX
     RUN_TEST(linux_names);
 #else
     RUN_TEST(drive_paths);

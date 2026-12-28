@@ -45,6 +45,7 @@ OBJ = $(OBJDIR)$(SEP)
 
 UNITY_DIR = tests$(SEP)unity
 UNITY = $(UNITY_DIR)$(SEP)src$(SEP)
+LIB_HEADERS = internal.h compat.h mktree.h
 UNITY_HEADERS = $(UNITY)unity.h $(UNITY)unity_internals.h
 UNITY_FLAGS = -dUNITY_EXCLUDE_FLOAT
 MEMORY = $(UNITY_DIR)$(SEP)extras$(SEP)memory$(SEP)src$(SEP)
@@ -111,24 +112,24 @@ unitymem.obj : $(MEMORY)unity_memory.c $(MEMORY)unity_memory.h &
                $(UNITY_HEADERS) makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
-pathtest.obj : tests$(SEP)pathtest.c internal.h mktree.h &
+pathtest.obj : tests$(SEP)pathtest.c $(LIB_HEADERS) &
                $(UNITY_HEADERS) makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
-parstest.obj : tests$(SEP)parstest.c parser.c internal.h mktree.h &
+parstest.obj : tests$(SEP)parstest.c parser.c $(LIB_HEADERS) &
                $(UNITY_HEADERS) $(MEMORY)unity_memory.h makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
-errtest.obj : tests$(SEP)errtest.c errors.c internal.h mktree.h &
+errtest.obj : tests$(SEP)errtest.c errors.c $(LIB_HEADERS) &
               $(UNITY_HEADERS) $(MEMORY)unity_memory.h makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
 treetest.obj : tests$(SEP)treetest.c mktree.c fs.c crc32.c &
-               internal.h mktree.h &
+               $(LIB_HEADERS) &
                $(UNITY_HEADERS) makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
-veritest.obj : tests$(SEP)veritest.c verify.c fs.c internal.h mktree.h &
+veritest.obj : tests$(SEP)veritest.c verify.c fs.c $(LIB_HEADERS) &
                $(UNITY_HEADERS) makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
@@ -151,14 +152,14 @@ unittest : .SYMBOLIC dirs PATHTEST.EXE PARSTEST.EXE ERRTEST.EXE &
 	$(Q)$(OUT)VERITEST.EXE
 !endif
 
-path.obj : path.c internal.h mktree.h makefile
-verify.obj : verify.c internal.h mktree.h makefile
-fs.obj : fs.c internal.h mktree.h makefile
-crc32.obj : crc32.c internal.h mktree.h makefile
+path.obj : path.c $(LIB_HEADERS) makefile
+verify.obj : verify.c $(LIB_HEADERS) makefile
+fs.obj : fs.c $(LIB_HEADERS) makefile
+crc32.obj : crc32.c $(LIB_HEADERS) makefile
 main.obj : main.c mktree.h makefile
-mktree.obj : mktree.c internal.h mktree.h makefile
-parser.obj : parser.c internal.h mktree.h makefile
-errors.obj : errors.c internal.h mktree.h makefile
+mktree.obj : mktree.c $(LIB_HEADERS) makefile
+parser.obj : parser.c $(LIB_HEADERS) makefile
+errors.obj : errors.c $(LIB_HEADERS) makefile
 
 example : .SYMBOLIC dirs EXAMPLE.EXE
 !ifdef __UNIX__

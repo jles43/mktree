@@ -1,14 +1,9 @@
 #ifndef MKTREE_INTERNAL_H_INCLUDED
 #define MKTREE_INTERNAL_H_INCLUDED
 
-#include <stdlib.h>
 #include <stdint.h>
+#include "compat.h"
 #include "mktree.h"
-
-/* Match the Open Watcom Linux buffer size, including the terminator. */
-#if defined(__linux__) && !defined(_MAX_PATH)
-#define _MAX_PATH 256
-#endif
 
 enum entry_kind {
     DIRECTORY_ENTRY, TEXT_FILE, HEX_FILE, RANDOM_FILE, COPY_FILE

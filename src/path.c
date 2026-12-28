@@ -2,7 +2,7 @@
 
 #include "internal.h"
 
-#if defined(__LINUX__) || defined(__linux__)
+#ifdef MKTREE_LINUX
 #include <unistd.h>
 
 #define SEPARATORS "/"
