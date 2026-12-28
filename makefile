@@ -108,7 +108,7 @@ lib : .SYMBOLIC archive
 archive : .SYMBOLIC dirs $(LIBRARY)
 
 $(LIBRARY) : mktree.obj parser.obj errors.obj fs.obj &
-              crc32.obj verify.obj path.obj
+              crc32.obj verify.obj path.obj compat.obj
 	wlib -q -n -b $^@ @<<
 $<
 <<
@@ -142,6 +142,11 @@ crctest.obj : tests$(SEP)crctest.c $(LIB_HEADERS) $(UNITY_HEADERS) makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
 !ifeqi TARGET LINUX
+timetest.obj : tests$(SEP)timetest.c compat.c $(LIB_HEADERS) &
+               $(UNITY_HEADERS) makefile
+	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
+
+TIMETEST.EXE : unity.obj timetest.obj
 fstest.obj : tests$(SEP)fslinux.c fs.c $(LIB_HEADERS) $(UNITY_HEADERS) makefile
 !else
 fstest.obj : tests$(SEP)fstest.c fs.c $(LIB_HEADERS) $(UNITY_HEADERS) makefile
@@ -161,24 +166,25 @@ CRCTEST.EXE : unity.obj crctest.obj crc32.obj
 FSTEST.EXE : unity.obj fstest.obj errors.obj
 !else
 FSTEST.EXE : unity.obj fstest.obj mktree.obj parser.obj errors.obj &
-             crc32.obj path.obj
+             crc32.obj path.obj compat.obj
 !endif
 PATHTEST.EXE : unity.obj pathtest.obj path.obj
 VERITEST.EXE : unity.obj veritest.obj mktree.obj parser.obj errors.obj &
-               crc32.obj path.obj fs.obj
+               crc32.obj path.obj fs.obj compat.obj
 TREETEST.EXE : unity.obj treetest.obj parser.obj errors.obj path.obj &
-               crc32.obj fs.obj
+               crc32.obj fs.obj compat.obj
 ERRTEST.EXE : unity.obj unitymem.obj errtest.obj
 PARSTEST.EXE : unity.obj unitymem.obj parstest.obj errors.obj path.obj
 
-PORTABLE_TESTS = PATHTEST.EXE PARSTEST.EXE ERRTEST.EXE CRCTEST.EXE FSTEST.EXE
+PORTABLE_TESTS = PATHTEST.EXE PARSTEST.EXE ERRTEST.EXE CRCTEST.EXE FSTEST.EXE &
+                 TREETEST.EXE
 !ifeqi TARGET LINUX
-UNIT_TESTS = $(PORTABLE_TESTS)
+UNIT_TESTS = $(PORTABLE_TESTS) TIMETEST.EXE
 !ifdef __UNIX__
 RUN_TESTS = 1
 !endif
 !else
-UNIT_TESTS = $(PORTABLE_TESTS) TREETEST.EXE VERITEST.EXE
+UNIT_TESTS = $(PORTABLE_TESTS) VERITEST.EXE
 !ifndef __UNIX__
 RUN_TESTS = 1
 !endif
@@ -191,14 +197,17 @@ unittest : .SYMBOLIC dirs $(UNIT_TESTS)
 	$(Q)$(OUT)ERRTEST.EXE
 	$(Q)$(OUT)CRCTEST.EXE
 	$(Q)$(OUT)FSTEST.EXE
-!ifneqi TARGET LINUX
 	$(Q)$(OUT)TREETEST.EXE
+!ifeqi TARGET LINUX
+	$(Q)$(OUT)TIMETEST.EXE
+!else
 	$(Q)$(OUT)VERITEST.EXE
 !endif
 !else
 	$(Q)echo Run $(UNIT_TESTS) on $(TARGET).
 !endif
 
+compat.obj : compat.c $(LIB_HEADERS) makefile
 path.obj : path.c $(LIB_HEADERS) makefile
 verify.obj : verify.c $(LIB_HEADERS) makefile
 fs.obj : fs.c $(LIB_HEADERS) makefile
@@ -248,7 +257,7 @@ test : .SYMBOLIC functest
 !endif
 
 FUNCTEST.EXE PARSTEST.EXE ERRTEST.EXE TREETEST.EXE &
-VERITEST.EXE PATHTEST.EXE CRCTEST.EXE FSTEST.EXE :
+VERITEST.EXE PATHTEST.EXE CRCTEST.EXE FSTEST.EXE TIMETEST.EXE :
 	$(LINKER) @<<
 option quiet
 system $(LINK_SYSTEM)
@@ -267,7 +276,7 @@ clean : .SYMBOLIC
 	$(Q)rm -f $(OUT)mktree[smclh].lib $(OUT)obj[smclh]/*.obj
 !endif
 	$(Q)rm -f $(OBJ)*.obj $(OUT)MKTREE.EXE $(OUT)FUNCTEST.EXE
-	$(Q)rm -f $(OUT)CRCTEST.EXE $(OUT)FSTEST.EXE
+	$(Q)rm -f $(OUT)CRCTEST.EXE $(OUT)FSTEST.EXE $(OUT)TIMETEST.EXE
 	$(Q)rm -f $(OUT)PARSTEST.EXE $(OUT)ERRTEST.EXE $(OUT)TREETEST.EXE
 	$(Q)rm -f $(OUT)PATHTEST.EXE $(OUT)VERITEST.EXE $(OUT)EXAMPLE.EXE
 !else
@@ -286,6 +295,7 @@ clean : .SYMBOLIC
 	$(Q)if exist $(OUT)PATHTEST.EXE del $(OUT)PATHTEST.EXE
 	$(Q)if exist $(OUT)PARSTEST.EXE del $(OUT)PARSTEST.EXE
 	$(Q)if exist $(OUT)ERRTEST.EXE del $(OUT)ERRTEST.EXE
+	$(Q)if exist $(OUT)TIMETEST.EXE del $(OUT)TIMETEST.EXE
 	$(Q)if exist $(OUT)TREETEST.EXE del $(OUT)TREETEST.EXE
 	$(Q)if exist $(OUT)EXAMPLE.EXE del $(OUT)EXAMPLE.EXE
 	$(Q)if exist $(OUT)VERITEST.EXE del $(OUT)VERITEST.EXE

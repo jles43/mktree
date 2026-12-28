@@ -1,32 +1,86 @@
-#include <direct.h>
-#include <dos.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "internal.h"
 
-/* Pick an unused 8.3 name without reserving it or changing rand() state. */
+#ifdef MKTREE_LINUX
+#include <unistd.h>
+#else
+#include <direct.h>
+#include <io.h>
+#include <process.h>
+#endif
+
+static uint32_t name_state;
+static uint32_t name_pid;
+
+/* Seed once per process, including after fork. Xorshift32 requires a
+ * nonzero state. A missing clock still leaves the process ID as input.
+ */
+static void init_names(void)
+{
+    uint32_t pid = (uint32_t)getpid();
+    time_t now;
+
+    if (name_state && pid == name_pid)
+        return;
+    name_pid = pid;
+    now = time(NULL);
+    name_state = pid * 0x9E3779B9UL;
+    if (now != (time_t)-1)
+        name_state ^= (uint32_t)now;
+    if (!name_state)
+        name_state = 1;
+}
+
+/* Advance Xorshift32 until the value fits six base-36 digits.
+ * Reject larger values instead of mapping several states to one name.
+ */
+static uint32_t next_name_value(void)
+{
+    do {
+        name_state ^= name_state << 13;
+        name_state ^= name_state >> 17;
+        name_state ^= name_state << 5;
+    } while (name_state >= 2176782336UL);  /* 36^6 */
+    return name_state;
+}
+
+/* Write MT and six zero-padded base-36 digits into a nine-byte buffer. */
+static void destination_name(char *name, unsigned long value)
+{
+    static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    int i;
+
+    name[0] = 'M';
+    name[1] = 'T';
+    name[8] = '\0';
+    for (i = 7; i >= 2; --i) {
+        name[i] = digits[value % 36];
+        value /= 36;
+    }
+}
+
+/* Pick an unused 8.3 name without reserving it or changing rand() state.
+ * Treat dangling links as occupied. Report lookup errors or exhaustion.
+ */
 static int choose_destination(MkTree *tree)
 {
-    struct dostime_t now;
     struct stat info;
     char name[9];
-    unsigned long seed;
     unsigned i;
 
-    _dos_gettime(&now);
-    seed = ((now.hour * 60UL + now.minute) * 60 + now.second) * 100
-        + now.hsecond;
+    init_names();
     for (i = 0; i < 256; ++i) {
-        sprintf(name, "MT%06lX", seed + i);
+        destination_name(name, next_name_value());
         if (!resolve_path(tree->destination, name))
             return path_error(tree, name);
-        if (stat(tree->destination, &info) == 0)
+        if (lstat(tree->destination, &info) == 0)
             continue;
         if (errno == ENOENT)
             return MKTREE_OK;
@@ -182,19 +236,6 @@ static int write_random(FILE *out, struct entry *entry)
     return 1;
 }
 
-/* Apply the DOS timestamp. Return zero on failure. */
-static int set_modified_time(const char *path,
-    const struct file_properties *props)
-{
-    int descriptor = open(path, O_RDWR | O_BINARY);
-    unsigned error;
-
-    if (descriptor < 0)
-        return 0;
-    error = _dos_setftime(descriptor, props->date, props->time);
-    return close(descriptor) == 0 && error == 0;
-}
-
 /* Copy the entire stream in bounded blocks. Return zero on I/O error. */
 static int copy_bytes(FILE *source, FILE *destination, struct entry *entry)
 {
@@ -232,15 +273,17 @@ static int write_payload(MkTree *tree, struct entry *entry,
     return MKTREE_OK;
 }
 
-/* Create exclusively. Close the output even after a short write.
- * Mark the tree partial as soon as the path belongs to this cycle.
+/* Create entry->path exclusively and write the payload from entry or
+ * the borrowed source. Mark the tree partial once creation succeeds.
+ * Close the descriptor via the stream if fdopen succeeds, directly
+ * otherwise. Return MKTREE_OK or the first I/O error.
  */
 static int write_file(MkTree *tree, struct entry *entry, FILE *source)
 {
     FILE *file;
     int rc;
-    int descriptor = open(entry->path, O_WRONLY | O_CREAT | O_EXCL |
-        O_BINARY, S_IREAD | S_IWRITE);
+    int flags = O_WRONLY | O_CREAT | O_EXCL | O_BINARY;
+    int descriptor = open(entry->path, flags, S_IRUSR | S_IWUSR);
 
     if (descriptor < 0)
         return output_error(tree, entry, strerror(errno));
@@ -257,18 +300,18 @@ static int write_file(MkTree *tree, struct entry *entry, FILE *source)
     return rc;
 }
 
-/* Resolve a time-only request for this cycle, preserving the template. */
+/* Fill in today's date for a time-only request in this cycle's copy.
+ * Return zero if the current date is unavailable in DOS format.
+ */
 static int resolve_date(struct file_properties *props)
 {
-    struct dosdate_t today;
+    uint16_t date;
 
-    if (props->has_time && !props->date) {
-        _dos_getdate(&today);
-        if (today.year < 1980 || today.year > 2107)
-            return 0;
-        props->date = ((today.year - 1980U) << 9) |
-            (today.month << 5) | today.day;
-    }
+    if (!props->has_time || props->date)
+        return 1;
+    if (!get_dos_date(&date))
+        return 0;
+    props->date = date;
     return 1;
 }
 
@@ -279,18 +322,15 @@ static int write_copy(MkTree *tree, struct entry *entry,
     struct file_properties *props)
 {
     FILE *source = fopen(entry->data, "rb");
-    unsigned date, time;
     int rc;
 
     if (!source)
         return source_error(tree, entry->data, errno);
     if (!props->has_time) {
-        if (_dos_getftime(fileno(source), &date, &time)) {
+        if (!get_dos_datetime(fileno(source), &props->date, &props->time)) {
             fclose(source);
             return source_error(tree, entry->data, EIO);
         }
-        props->date = date;
-        props->time = time;
         props->has_time = 1;
     }
     rc = write_file(tree, entry, source);
@@ -299,7 +339,11 @@ static int write_copy(MkTree *tree, struct entry *entry,
     return rc;
 }
 
-/* Write a file and apply its metadata only after successful output. */
+/* Write entry->path, then set its modification time if requested or
+ * inherited. DOS and OS/2 also apply file attributes. Linux ignores them.
+ * Return MKTREE_OK or record the first error in tree. Leave partial
+ * output in place for inspection and later removal.
+ */
 static int create_file(MkTree *tree, struct entry *entry)
 {
     struct file_properties props = entry->props;
@@ -307,34 +351,41 @@ static int create_file(MkTree *tree, struct entry *entry)
 
     if (!resolve_date(&props))
         return output_error(tree, entry,
-            "current date is outside the DOS timestamp range");
+            "cannot obtain current date in DOS format");
     if (entry->kind == COPY_FILE)
         rc = write_copy(tree, entry, &props);
     else
         rc = write_file(tree, entry, NULL);
     if (rc)
         return rc;
-    if (props.has_time && !set_modified_time(entry->path, &props))
+    if (props.has_time &&
+        !set_dos_datetime(entry->path, props.date, props.time))
         return output_error(tree, entry, "cannot set file modification time");
+#ifndef MKTREE_LINUX
     if (props.attributes &&
         _dos_setfileattr(entry->path, props.attributes | _A_ARCH))
         return output_error(tree, entry, "cannot set file attributes");
+#endif
     return MKTREE_OK;
 }
 
-/* Create one directory and apply any requested hidden attribute. */
+/* Create entry->path and mark the tree partial as soon as mkdir succeeds.
+ * DOS and OS/2 also apply the requested hidden attribute. Linux ignores it.
+ * Return MKTREE_OK or record the creation or attribute error in tree.
+ */
 static int create_directory(MkTree *tree, const struct entry *entry)
 {
-    unsigned error;
-
-    if (mkdir(entry->path) != 0)
+    if (FS_MKDIR(entry->path) != 0)
         return directory_error(tree, entry->line, entry->path, errno);
     tree->state = TREE_PARTIAL;
+#ifndef MKTREE_LINUX
     if (entry->props.attributes) {
-        error = _dos_setfileattr(entry->path, entry->props.attributes);
+        unsigned error = _dos_setfileattr(entry->path, entry->props.attributes);
+
         if (error)
             return hidden_error(tree, entry->line, entry->path, error);
     }
+#endif
     return MKTREE_OK;
 }
 

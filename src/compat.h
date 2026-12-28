@@ -1,6 +1,8 @@
 #ifndef MKTREE_COMPAT_H_INCLUDED
 #define MKTREE_COMPAT_H_INCLUDED
 
+#include <fcntl.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,6 +12,11 @@
 /* Match the Open Watcom Linux buffer size, including the terminator. */
 #ifndef _MAX_PATH
 #define _MAX_PATH 256
+#endif
+
+/* Linux has no text translation. Watcom already defines O_BINARY as 0. */
+#ifndef O_BINARY
+#define O_BINARY 0
 #endif
 
 /* DOS attribute bits used in diagnostics, not POSIX permission bits. */
@@ -55,5 +62,14 @@
 #define FS_RESET_ERROR() (errno = 0)
 #define FS_READ_ERROR() (errno)
 #endif
+
+/* Return nonzero and store the current local DOS date on success. */
+int get_dos_date(uint16_t *date);
+
+/* Read the local DOS modification timestamp of an open file. */
+int get_dos_datetime(int descriptor, uint16_t *filedate, uint16_t *filetime);
+
+/* Return nonzero after setting the local DOS modification timestamp. */
+int set_dos_datetime(const char *path, uint16_t filedate, uint16_t filetime);
 
 #endif

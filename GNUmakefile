@@ -27,7 +27,8 @@ $(error Unknown build mode)
 endif
 
 OUT = build/$(MODE)
-TESTS = $(addprefix $(OUT)/,pathtest parstest errtest crctest fslinux)
+TESTS = $(addprefix $(OUT)/,pathtest parstest errtest crctest fslinux \
+          treetest timetest)
 
 .PHONY: all lib mktree test example unittest coverage sanitize clean
 all lib mktree test example:
@@ -39,9 +40,10 @@ unittest: $(TESTS)
 	$(Q)$(OUT)/errtest
 	$(Q)$(OUT)/crctest
 	$(Q)$(OUT)/fslinux
+	$(Q)cd $(OUT) && ./treetest
+	$(Q)$(OUT)/timetest
 
-# parser.c and errors.c are included directly in their respective tests.
-# Count errors.c once, using errtest instead of the object linked by parstest.
+# Count each module once, using the test object when it includes the source.
 coverage:
 	$(Q)rm -f build/coverage/*.gcda build/coverage/*.gcov
 	$(Q)$(MAKE) MODE=coverage unittest
@@ -56,7 +58,8 @@ coverage:
 	        rmdir "$$dir/$$sub"; \
 	    done
 	$(Q)cd build/coverage && $(GCOV) -b -c -r -s "$(CURDIR)/src" \
-	    path.gcno parstest.gcno errtest.gcno crc32.gcno fslinux.gcno
+	    path.gcno parstest.gcno errtest.gcno crc32.gcno fslinux.gcno \
+	    treetest.gcno timetest.gcno
 
 sanitize:
 	$(Q)$(MAKE) MODE=sanitize unittest
@@ -67,6 +70,10 @@ $(OUT)/parstest: $(OUT)/parstest.o $(OUT)/unity_memory.o \
 $(OUT)/errtest: $(OUT)/errtest.o $(OUT)/unity_memory.o
 $(OUT)/crctest: $(OUT)/crctest.o $(OUT)/crc32.o
 $(OUT)/fslinux: $(OUT)/fslinux.o $(OUT)/errors.o
+
+$(OUT)/timetest: $(OUT)/timetest.o
+$(OUT)/treetest: $(OUT)/treetest.o $(OUT)/parser.o $(OUT)/errors.o \
+                 $(OUT)/path.o $(OUT)/crc32.o $(OUT)/fs.o $(OUT)/compat.o
 
 $(TESTS): $(OUT)/unity.o
 	$(CC) $(LDFLAGS) $(FLAGS) -o $@ $^ $(LDLIBS)
@@ -79,7 +86,8 @@ $(UNITY)/unity.c:
 
 $(MEMORY)/unity_memory.c: | $(UNITY)/unity.c
 
-MODULES = $(addprefix $(OUT)/,path.o errors.o crc32.o)
+MODULES = $(addprefix $(OUT)/,path.o errors.o crc32.o compat.o \
+            parser.o fs.o mktree.o)
 $(MODULES): $(OUT)/%.o: src/%.c
 $(addsuffix .o,$(TESTS)): $(OUT)/%.o: tests/%.c
 $(OUT)/unity.o: $(UNITY)/unity.c
