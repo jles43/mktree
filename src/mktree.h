@@ -87,9 +87,9 @@ int mktree_create_from_string(
     const char *destination);
 
 /*
- * Return the normalized absolute path. Only a drive root has a trailing
- * separator. The handle owns the string, which remains valid until
- * release, even after removal.
+ * Return the normalized absolute path. Only / and drive roots retain a
+ * trailing separator. The handle owns the string, which remains valid
+ * until release, even after removal.
  * Return NULL for a NULL handle or a failed preparation.
  */
 const char *mktree_path(const MkTree *tree);

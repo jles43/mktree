@@ -1,4 +1,8 @@
+#if defined(__LINUX__) || defined(__linux__)
+#include <unistd.h>
+#else
 #include <direct.h>
+#endif
 #include <string.h>
 
 #include "unity.h"
@@ -24,6 +28,62 @@ static void expect(const char *input, const char *wanted)
     TEST_ASSERT_EQUAL_STRING(wanted, result);
 }
 
+#if defined(__LINUX__) || defined(__linux__)
+/* Resolve dot components even at the end of an absolute path. */
+static void rooted_paths(void)
+{
+    expect("/", "/");
+    expect("///", "/");
+    expect("/ab/..", "/");
+    expect("/dir/..", "/");
+    expect("/tmp/./foo/../bar", "/tmp/bar");
+    expect("//host///share/../", "/host");
+    expect("/missing//child/./../new/", "/missing/new");
+    TEST_ASSERT_NULL(resolve_path(result, ""));
+    TEST_ASSERT_NULL(resolve_path(result, "/.."));
+    TEST_ASSERT_NULL(resolve_path(result, "/dir/../../file"));
+}
+
+/* Linux only treats slash as a separator. Preserve case and punctuation. */
+static void linux_names(void)
+{
+    expect("/A/a/MiXeD.Txt", "/A/a/MiXeD.Txt");
+    expect("/C:\\DIR\\..", "/C:\\DIR\\..");
+    expect("/dir\\name/../file", "/file");
+    expect("/.hidden/a b/.../file.", "/.hidden/a b/.../file.");
+}
+
+/* Reproduce the trailing parent component problem in Watcom _fullpath. */
+static void relative_paths(void)
+{
+    char cwd[_MAX_PATH], parent[_MAX_PATH];
+    char *slash;
+
+    if (!getcwd(cwd, sizeof(cwd))) {
+        TEST_ASSERT_NULL(resolve_path(result, "."));
+        return;
+    }
+    expect(".", cwd);
+    expect("./", cwd);
+    if (strlen(cwd) + sizeof("/missing/sub") <= sizeof(cwd)) {
+        expect("missing/..", cwd);
+        expect("missing/sub/../../", cwd);
+    } else if (strlen(cwd) == sizeof(cwd) - 1) {
+        TEST_ASSERT_NULL(resolve_path(result, "a"));
+    }
+    if (!strcmp(cwd, "/")) {
+        TEST_ASSERT_NULL(resolve_path(result, ".."));
+        return;
+    }
+    strcpy(parent, cwd);
+    slash = strrchr(parent, '/');
+    if (slash == parent)
+        ++slash;
+    *slash = 0;
+    expect("..", parent);
+    expect("../", parent);
+}
+#else
 /* Absolute paths must work without querying the specified drive. */
 static void drive_paths(void)
 {
@@ -92,30 +152,42 @@ static void invalid_paths(void)
     TEST_ASSERT_NULL(resolve_path(result, "H:\\DIR\\..\\..\\FILE"));
 }
 
+#endif
+
 /* A full buffer includes the terminator. Check expansion against cwd. */
 static void limits(void)
 {
     char path[_MAX_PATH + 1];
 
     memset(path, 'A', sizeof(path));
+#if defined(__LINUX__) || defined(__linux__)
+    path[0] = '/';
+#else
     memcpy(path, "C:\\", 3);
+#endif
     path[_MAX_PATH - 1] = 0;
     expect(path, path);
     path[_MAX_PATH - 1] = 'A';
     path[_MAX_PATH] = 0;
     TEST_ASSERT_NULL(resolve_path(result, path));
-    TEST_ASSERT_NULL(resolve_path(result, path + 3));
+    memset(path, 'A', _MAX_PATH - 1);
+    path[_MAX_PATH - 1] = 0;
+    TEST_ASSERT_NULL(resolve_path(result, path));
 }
 
 /* Run the path checks and propagate the failure count. */
 int main(void)
 {
     UNITY_BEGIN();
-    RUN_TEST(drive_paths);
     RUN_TEST(rooted_paths);
     RUN_TEST(relative_paths);
+#if defined(__LINUX__) || defined(__linux__)
+    RUN_TEST(linux_names);
+#else
+    RUN_TEST(drive_paths);
     RUN_TEST(network_paths);
     RUN_TEST(invalid_paths);
+#endif
     RUN_TEST(limits);
     return UNITY_END();
 }

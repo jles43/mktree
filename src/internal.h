@@ -5,6 +5,11 @@
 #include <stdint.h>
 #include "mktree.h"
 
+/* Match the Open Watcom Linux buffer size, including the terminator. */
+#if defined(__linux__) && !defined(_MAX_PATH)
+#define _MAX_PATH 256
+#endif
+
 enum entry_kind {
     DIRECTORY_ENTRY, TEXT_FILE, HEX_FILE, RANDOM_FILE, COPY_FILE
 };
@@ -47,7 +52,7 @@ struct MkTree {
 };
 
 /* Resolve into a separate _MAX_PATH buffer, returning NULL on failure.
- * Only drive roots have a trailing separator.
+ * Only / on Linux and drive roots on DOS and OS/2 retain a separator.
  */
 char *resolve_path(char *out, const char *path);
 

@@ -1,7 +1,29 @@
-#include <direct.h>
 #include <string.h>
 
 #include "internal.h"
+
+#if defined(__LINUX__) || defined(__linux__)
+#include <unistd.h>
+
+#define SEPARATORS "/"
+
+/* Start at / or the current directory. No other component must exist.
+ * Return the input for scanning, or NULL if getcwd fails.
+ */
+static const char *start_path(char *out, const char *path, size_t *root)
+{
+    *root = 1;
+    if (*path == '/')
+        strcpy(out, "/");
+    else if (!getcwd(out, _MAX_PATH))
+        return NULL;
+    return path;
+}
+
+#else
+#include <direct.h>
+
+#define SEPARATORS "\\/"
 
 /* Identify either separator accepted in external DOS and OS/2 paths. */
 static int separator(char ch)
@@ -35,13 +57,19 @@ static const char *unc_root(char *out, const char *path)
 /* Start with a drive root, a current directory or a UNC share. Return
  * the remaining input, or NULL for a bad drive or failed directory query.
  */
-static const char *start_path(char *out, const char *path)
+static const char *start_path(char *out, const char *path, size_t *root)
 {
+    size_t n;
     int drive = 0;
     char letter;
 
-    if (separator(path[0]) && separator(path[1]))
-        return unc_root(out, path);
+    if (separator(path[0]) && separator(path[1])) {
+        path = unc_root(out, path);
+        if (path)
+            *root = strlen(out);
+        return path;
+    }
+    *root = 3;
     if (path[1] == ':') {
         letter = path[0];
         if (letter >= 'a' && letter <= 'z')
@@ -61,8 +89,12 @@ static const char *start_path(char *out, const char *path)
             return NULL;
     } else if (!getcwd(out, _MAX_PATH))
         return NULL;
+    n = strlen(out);
+    while (n > *root && out[n - 1] == '\\')
+        out[--n] = 0;
     return path;
 }
+#endif
 
 /* Append one component or undo the last one. Never cross the root.
  * Return zero if the component would escape or overflow the buffer.
@@ -77,16 +109,16 @@ static int append_part(char *out, size_t root, const char *part, size_t n)
     if (n == 2 && !strncmp(part, "..", 2)) {
         if (used <= root)
             return 0;
-        slash = strrchr(out, '\\');
+        slash = strrchr(out, SEPARATORS[0]);
         if (slash < out + root)
             slash = out + root;
         *slash = 0;
         return 1;
     }
-    if (out[used - 1] != '\\') {
+    if (out[used - 1] != SEPARATORS[0]) {
         if (used + 1 >= _MAX_PATH)
             return 0;
-        out[used++] = '\\';
+        out[used++] = SEPARATORS[0];
     }
     if (n >= _MAX_PATH - used)
         return 0;
@@ -101,7 +133,8 @@ static int append_part(char *out, size_t root, const char *part, size_t n)
  * before comparing paths, even when the input is already absolute.
  *
  * Resolve a nonempty external path without looking up its components.
- * Only a drive root retains a trailing separator.
+ * Only / or a drive root retains a trailing separator. This is lexical
+ * normalization only. It does not resolve or check symbolic links.
  * The caller supplies a separate _MAX_PATH buffer. Return out on success
  * or NULL on invalid input, overflow or failure to obtain the base.
  */
@@ -111,22 +144,16 @@ char *resolve_path(char *out, const char *path)
 
     if (!*path || strlen(path) >= _MAX_PATH)
         return NULL;
-    path = start_path(out, path);
+    path = start_path(out, path, &root);
     if (!path)
         return NULL;
-    n = strlen(out);
-    while (n > 3 && out[n - 1] == '\\')
-        out[--n] = 0;
-    root = out[0] == '\\' ? n : 3;
-    while (*path) {
-        if (separator(*path)) {
-            ++path;
-            continue;
-        }
-        n = strcspn(path, "\\/");
+    for (;;) {
+        path += strspn(path, SEPARATORS);
+        if (!*path)
+            return out;
+        n = strcspn(path, SEPARATORS);
         if (!append_part(out, root, path, n))
             return NULL;
         path += n;
     }
-    return out;
 }
