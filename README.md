@@ -111,7 +111,10 @@ the following executables from the target build directory.
 - `PATHTEST.EXE` checks drive, relative and UNC path normalization.
 - `PARSTEST.EXE` checks parsing and path validation.
 - `ERRTEST.EXE` checks diagnostics and error list management.
-- `TREETEST.EXE` checks file operations and cleanup. It needs a writable
+- `CRCTEST.EXE` checks empty, single-block and incremental CRC-32 calculations.
+- `FSTEST.EXE` checks directory scans, replacement and deletion, including
+  error handling. It reserves `UTFS` in the working directory.
+- `TREETEST.EXE` checks tree lifecycles and file generation. It needs a writable
   working directory and refuses to reuse an existing `UTTREE` directory.
 - `VERITEST.EXE` checks verification, repeated scans and partial search
   failures. It reserves `UTVERIFY` in the working directory.

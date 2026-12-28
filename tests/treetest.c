@@ -13,18 +13,7 @@
 #define FILE_PATH DIR_PATH "\\A.BIN"
 #define SOURCE ROOT "\\SRC.BIN"
 
-static int fail_unlink;
 static int fail_attr;
-
-/* Fail a chosen number of unlink attempts, then use the real file. */
-static int test_unlink(const char *path)
-{
-    if (!fail_unlink)
-        return unlink(path);
-    --fail_unlink;
-    errno = EACCES;
-    return -1;
-}
 
 /* Model a file system that refuses attribute changes. */
 static unsigned test_setattr(const char *path, unsigned attr)
@@ -35,9 +24,7 @@ static unsigned test_setattr(const char *path, unsigned attr)
 enum fault {
     NONE, WRITE_FAIL, CLOCK_FAIL, READ_TIME_FAIL, SET_TIME_FAIL,
     STREAM_FAIL, CLOSE_FAIL, ALLOC_FAIL, BAD_INPUT, BAD_DEST,
-    LOOKUP_FAIL, OCCUPIED, FIND_FAIL, FIND_CLOSE_FAIL,
-    FIND_NONE, FIND_LONG, RMDIR_FAIL, VANISH, READ_FAIL, SOURCE_CLOSE,
-    NESTED_CWD
+    LOOKUP_FAIL, OCCUPIED, VANISH, READ_FAIL, SOURCE_CLOSE
 };
 static enum fault fault;
 
@@ -92,30 +79,6 @@ static int test_stat(const char *path, struct stat *info)
     return stat(path, info);
 }
 
-/* Return deterministic search errors or a synthetic long child. */
-static unsigned test_find(const char *path, unsigned mask, struct find_t *item)
-{
-    if (fault == FIND_NONE)
-        return 18;
-    if (fault == FIND_FAIL) {
-        errno = EACCES;
-        return 5;
-    }
-    if (fault == FIND_LONG || fault == FIND_CLOSE_FAIL) {
-        strcpy(item->name, "LONG.BIN");
-        return 0;
-    }
-    return _dos_findfirst(path, mask, item);
-}
-
-/* Synthetic searches own no system handle. */
-static unsigned test_findclose(struct find_t *item)
-{
-    if (fault == FIND_CLOSE_FAIL)
-        return 5;
-    return fault == FIND_LONG ? 0 : _dos_findclose(item);
-}
-
 /* Model an I/O error at the end of a copy source. */
 static int test_error(FILE *fp)
 {
@@ -137,19 +100,7 @@ static int test_error(FILE *fp)
     (fault == READ_TIME_FAIL ? 1 : _dos_getftime(d,a,b))
 #define _dos_setftime(d,a,b) \
     (fault == SET_TIME_FAIL ? 1 : _dos_setftime(d,a,b))
-#define unlink test_unlink
 #define _dos_setfileattr test_setattr
-#define getcwd(p,n) (fault == NESTED_CWD ? \
-    strcpy(p, "C:\\WORK\\TEST") : getcwd(p,n))
-#define _dos_findfirst test_find
-#define _dos_findclose test_findclose
-#define rmdir(p) (fault == RMDIR_FAIL ? (errno = EACCES, -1) : rmdir(p))
-#include "fs.c"
-#undef getcwd
-#undef rmdir
-#undef _dos_findclose
-#undef _dos_findfirst
-#include "crc32.c"
 #undef ferror
 #define ferror test_error
 #include "mktree.c"
@@ -161,7 +112,6 @@ static int test_error(FILE *fp)
 #undef _dos_getdate
 #undef _dos_getftime
 #undef _dos_setftime
-#undef unlink
 #undef calloc
 #undef stat
 #undef resolve_path
@@ -176,7 +126,7 @@ static FILE *stream;
 void setUp(void)
 {
     fault = NONE;
-    fail_unlink = fail_attr = 0;
+    fail_attr = 0;
     memset(&tree, 0, sizeof(tree));
     memset(&dir, 0, sizeof(dir));
     memset(&file, 0, sizeof(file));
@@ -317,16 +267,6 @@ static void existing_entries(void)
     check_bytes((const unsigned char *)"test", 4);
 }
 
-/* A file record must never remove a directory of the same name. */
-static void wrong_type(void)
-{
-    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
-    file.path = DIR_PATH;
-    TEST_ASSERT_EQUAL_INT(-1, delete_entry(&file));
-    TEST_ASSERT_EQUAL_INT(EINVAL, errno);
-    TEST_ASSERT_EQUAL_INT(0, access(DIR_PATH, 0));
-}
-
 /* Leave an unlisted file in place and report its nonempty parent. */
 static void foreign_file(void)
 {
@@ -365,6 +305,17 @@ static void expect_output_error(const char *reason)
     stream = NULL;
 }
 
+/* Check that a hidden directory receives its requested attribute. */
+static void hidden_directory(void)
+{
+    unsigned attr;
+
+    dir.props.attributes = _A_HIDDEN;
+    TEST_ASSERT_EQUAL_INT(0, create_directory(&tree, &dir));
+    TEST_ASSERT_EQUAL_UINT(0, _dos_getfileattr(DIR_PATH, &attr));
+    TEST_ASSERT_TRUE(attr & _A_HIDDEN);
+}
+
 /* Report attribute failures on both a directory and a file. */
 static void attribute_failure(void)
 {
@@ -374,22 +325,6 @@ static void attribute_failure(void)
         write_entries(&tree, &tree.root));
     file.props.attributes = _A_SYSTEM;
     expect_output_error("cannot set file attributes");
-}
-
-/* Restore hidden status after a retry fails, then allow another try. */
-static void unlink_retry(void)
-{
-    unsigned attr;
-
-    file.props.attributes = _A_HIDDEN;
-    TEST_ASSERT_EQUAL_INT(0, write_entries(&tree, &tree.root));
-    fail_unlink = 2;
-    TEST_ASSERT_EQUAL_INT(-1, fs_delete(FILE_PATH, 0));
-    TEST_ASSERT_EQUAL_INT(EACCES, errno);
-    TEST_ASSERT_EQUAL_UINT(0, _dos_getfileattr(FILE_PATH, &attr));
-    TEST_ASSERT_TRUE(attr & _A_HIDDEN);
-    fail_unlink = 1;
-    TEST_ASSERT_EQUAL_INT(0, fs_delete(FILE_PATH, 0));
 }
 
 /* Prepare a copy record using a real, nonempty source. */
@@ -457,22 +392,6 @@ static void timestamp_failures(void)
     TEST_ASSERT_EQUAL_INT(-1, access(FILE_PATH, 0));
     fault = SET_TIME_FAIL;
     expect_output_error("cannot set file modification time");
-}
-
-/* Do not retry deletion when no restrictive attributes can be cleared. */
-static void ordinary_unlink_failure(void)
-{
-    unsigned attr;
-
-    dir.props.attributes = _A_HIDDEN;
-    TEST_ASSERT_EQUAL_INT(0, create_directory(&tree, &dir));
-    TEST_ASSERT_EQUAL_UINT(0, _dos_getfileattr(DIR_PATH, &attr));
-    TEST_ASSERT_TRUE(attr & _A_HIDDEN);
-    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(DIR_PATH, _A_NORMAL));
-    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
-    fail_unlink = 1;
-    TEST_ASSERT_EQUAL_INT(-1, fs_delete(FILE_PATH, 0));
-    TEST_ASSERT_EQUAL_INT(0, access(FILE_PATH, 0));
 }
 
 /* Create a private template for constructor tests. */
@@ -699,16 +618,6 @@ static void string_errors(void)
     TEST_ASSERT_NOT_NULL(strstr(message, "<string>:2: copy source inside"));
 }
 
-/* Compare one-shot and incremental CRC with the standard check value. */
-static void crc_vectors(void)
-{
-    uint32_t crc = crc32_update(0, "1234", 4);
-
-    TEST_ASSERT_EQUAL_HEX32(0, crc32_update(0, NULL, 0));
-    TEST_ASSERT_EQUAL_HEX32(0xcbf43926UL, crc32_update(crc, "56789", 5));
-    TEST_ASSERT_EQUAL_HEX32(0xcbf43926UL, crc32_update(0, "123456789", 9));
-}
-
 /* Check physical CRLF bytes and recompute metadata on the second cycle. */
 static void lifecycle(void)
 {
@@ -768,26 +677,6 @@ static void preflight(void)
     check_bytes((const unsigned char *)"test", 4);
 }
 
-/* Full replacement ignores the old layout and removes protected files. */
-static void replace_old(void)
-{
-    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
-        "D .", NULL, ROOT));
-    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
-    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
-    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(FILE_PATH, RESTRICTIVE));
-    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(DIR_PATH, _A_HIDDEN));
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_NOT_EMPTY,
-        mktree_write(handle, MKTREE_EMPTY));
-    fail_unlink = 2;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE,
-        mktree_write(handle, MKTREE_REPLACE));
-    TEST_ASSERT_EQUAL_INT(TREE_PREPARED, handle->state);
-    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_REPLACE));
-    TEST_ASSERT_EQUAL_INT(-1, access(DIR_PATH, 0));
-    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
-}
-
 /* The caller can inspect partial output, then remove and retry. */
 static void partial_cycle(void)
 {
@@ -802,7 +691,8 @@ static void partial_cycle(void)
         mktree_write(handle, MKTREE_EMPTY));
     TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
     TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
-    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(FILE_PATH, RESTRICTIVE));
+    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(FILE_PATH,
+        _A_RDONLY | _A_HIDDEN | _A_SYSTEM));
     TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
 }
 
@@ -823,18 +713,6 @@ static void extra_root_file(void)
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE, mktree_remove(handle));
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_STATE,
         mktree_write(handle, MKTREE_REPLACE));
-}
-
-/* Failure to remove a described file is fatal, even if temporary. */
-static void locked_file(void)
-{
-    TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&handle,
-        "D SUB\nF A.BIN \"x\"", NULL, ROOT));
-    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
-    fail_unlink = 1;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE, mktree_remove(handle));
-    TEST_ASSERT_EQUAL_INT(TREE_FAILED, handle->state);
-    TEST_ASSERT_EQUAL_INT(0, access(FILE_PATH, 0));
 }
 
 /* Explicit cleanup needs neither a preceding write nor copy sources. */
@@ -864,23 +742,6 @@ static void root_limits(void)
     check_bytes((const unsigned char *)"test", 4);
 }
 
-/* Check dangerous paths with the predicate only, never deleting them. */
-static void protected_roots(void)
-{
-    char path[_MAX_PATH];
-
-    TEST_ASSERT_FALSE(safe_destination("C:\\"));
-    TEST_ASSERT_FALSE(safe_destination("C:\\TEST.\\TMP"));
-    TEST_ASSERT_FALSE(safe_destination("C:\\*"));
-    TEST_ASSERT_NOT_NULL(getcwd(path, sizeof(path)));
-    TEST_ASSERT_FALSE(safe_destination(path));
-    fault = NESTED_CWD;
-    TEST_ASSERT_FALSE(safe_destination("C:\\work"));
-    TEST_ASSERT_FALSE(safe_destination("C:\\WORK\\TEST"));
-    TEST_ASSERT_TRUE(safe_destination("C:\\WOR"));
-    TEST_ASSERT_TRUE(safe_destination("C:\\WORK\\TEST\\SUB"));
-}
-
 /* Null, invalid and unsupported arguments must not mutate the target. */
 static void invalid_operations(void)
 {
@@ -893,60 +754,6 @@ static void invalid_operations(void)
     tree.state = TREE_PREPARED;
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_ARGUMENT,
         mktree_write(&tree, (MkTreeWriteMode)99));
-}
-
-/* Failed searches must never pass for an empty, writable root. */
-static void search_errors(void)
-{
-    char path[_MAX_PATH];
-    int directory;
-
-    TEST_ASSERT_EQUAL_INT(0,
-        mktree_create_from_string(&handle, "D .", NULL, ROOT));
-    fault = LOOKUP_FAIL;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, mktree_write(handle, MKTREE_EMPTY));
-    fault = FIND_FAIL;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, mktree_write(handle, MKTREE_EMPTY));
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ,
-        mktree_write(handle, MKTREE_REPLACE));
-    fault = FIND_CLOSE_FAIL;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, mktree_write(handle, MKTREE_EMPTY));
-    fault = FIND_NONE;
-    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
-    memset(path, 'X', sizeof(path));
-    path[sizeof(path) - 1] = 0;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH,
-        first_child(handle, path, &directory));
-    path[sizeof(path) - 6] = 0;
-    fault = FIND_LONG;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH,
-        first_child(handle, path, &directory));
-}
-
-/* Reject ambiguous replacement paths inside the private test root. */
-static void unsafe_replace(void)
-{
-    strcpy(tree.destination, ROOT);
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH,
-        fs_prepare(&tree, MKTREE_REPLACE));
-}
-
-/* Treat missing automatic roots as removed and failed rmdir as fatal. */
-static void automatic_cleanup(void)
-{
-    const char *path;
-
-    TEST_ASSERT_EQUAL_INT(0,
-        mktree_create_from_string(&handle, "D .", NULL, NULL));
-    path = mktree_path(handle);
-    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_NEW));
-    TEST_ASSERT_EQUAL_INT(0, rmdir(path));
-    TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
-    TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_NEW));
-    fault = RMDIR_FAIL;
-    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE, mktree_remove(handle));
-    TEST_ASSERT_EQUAL_INT(TREE_FAILED, handle->state);
-    TEST_ASSERT_EQUAL_INT(0, rmdir(path));
 }
 
 /* Verify partial automatic root ownership after an output failure. */
@@ -1021,56 +828,23 @@ static void replace_with_copy(void)
     TEST_ASSERT_EQUAL_INT(0, mktree_remove(handle));
 }
 
-/* Count every immediate child, allowing enumeration to continue. */
-static int count_child(void *context, const char *path,
-    const struct find_t *item)
-{
-    unsigned *count = context;
-
-    (void)path;
-    (void)item;
-    ++*count;
-    return 1;
-}
-
-/* Return hidden and system entries but skip dots and descendants. */
-static void scan_level(void)
-{
-    unsigned count = 0;
-
-    template_file("data");
-    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(SOURCE, _A_SYSTEM));
-    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
-    TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
-    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(DIR_PATH, _A_HIDDEN));
-    TEST_ASSERT_EQUAL_INT(0, fs_scan(&tree, ROOT, count_child, &count));
-    TEST_ASSERT_EQUAL_UINT(2, count);
-}
-
-/* Run file-system tests and propagate failures to the shell. */
+/* Run tree lifecycle and file generation tests and propagate failures to the shell. */
 int main(void)
 {
     UNITY_BEGIN();
-    RUN_TEST(scan_level);
     RUN_TEST(replace_with_copy);
     RUN_TEST(disappearing_source);
     RUN_TEST(copy_read_errors);
-    RUN_TEST(search_errors);
-    RUN_TEST(unsafe_replace);
-    RUN_TEST(automatic_cleanup);
     RUN_TEST(automatic_partial);
     RUN_TEST(explicit_root);
-    RUN_TEST(crc_vectors);
+    RUN_TEST(hidden_directory);
     RUN_TEST(lifecycle);
     RUN_TEST(automatic_cycles);
     RUN_TEST(preflight);
-    RUN_TEST(replace_old);
     RUN_TEST(partial_cycle);
     RUN_TEST(extra_root_file);
-    RUN_TEST(locked_file);
     RUN_TEST(standalone_remove);
     RUN_TEST(root_limits);
-    RUN_TEST(protected_roots);
     RUN_TEST(invalid_operations);
     RUN_TEST(string_source);
     RUN_TEST(string_defaults);
@@ -1089,15 +863,12 @@ int main(void)
     RUN_TEST(copy_blocks);
     RUN_TEST(missing_source);
     RUN_TEST(existing_entries);
-    RUN_TEST(wrong_type);
     RUN_TEST(foreign_file);
     RUN_TEST(time_only);
     RUN_TEST(attribute_failure);
-    RUN_TEST(unlink_retry);
     RUN_TEST(copy_open_failures);
     RUN_TEST(stream_failure);
     RUN_TEST(output_failures);
     RUN_TEST(timestamp_failures);
-    RUN_TEST(ordinary_unlink_failure);
     return UNITY_END();
 }

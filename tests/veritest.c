@@ -23,17 +23,17 @@ enum fault {
 static enum fault fault;
 static int opened;
 
-/* Interrupt enumeration after a real file has been returned. */
-static unsigned test_next(struct find_t *item)
+/* Report an incomplete scan of A after delivering its real entries. */
+static int test_scan(MkTree *tree, const char *path, fs_visitor visit,
+    void *context)
 {
-    if (fault == SEARCH_FAIL && !stricmp(item->name, "X"))
-        return 5;
-    return _dos_findnext(item);
-}
+    const char *name = strrchr(path, '\\');
+    int rc = fs_scan(tree, path, visit, context);
 
-#define _dos_findnext test_next
-#include "fs.c"
-#undef _dos_findnext
+    if (!rc && fault == SEARCH_FAIL && name && !stricmp(name, "\\A"))
+        return source_error(tree, path, EIO);
+    return rc;
+}
 
 /* Model an inaccessible root without altering the real directory. */
 static int test_stat(const char *path, struct stat *info)
@@ -76,7 +76,9 @@ static int test_error(FILE *file)
 #define stat(p,s) test_stat(p,s)
 #define fopen test_open
 #define fclose test_close
+#define fs_scan test_scan
 #include "verify.c"
+#undef fs_scan
 #undef fclose
 #undef fopen
 #undef stat
