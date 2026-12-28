@@ -1,7 +1,7 @@
 #include <direct.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
+#include <strings.h>
 
 #include "mktree.h"
 
@@ -23,7 +23,7 @@ int main(int argc, char **argv)
 {
     MkTree *tree;
     int status;
-    int deleting = argc == 4 && stricmp(argv[1], "/d") == 0;
+    int deleting = argc == 4 && strcasecmp(argv[1], "/d") == 0;
 
     if (argc != 3 && !deleting) {
         fputs("Usage: MKTREE [/d] template directory\n", stderr);

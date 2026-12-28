@@ -8,87 +8,104 @@
 #include "unity.h"
 #include "internal.h"
 
+#define RESTRICTIVE (_A_RDONLY | _A_HIDDEN | _A_SYSTEM)
 #define ROOT "UTFS"
 #define DIR_PATH ROOT "\\SUB"
 #define FILE_PATH DIR_PATH "\\A.BIN"
 #define SOURCE ROOT "\\SRC.BIN"
 
 enum fault {
-    NONE, LOOKUP_FAIL, FIND_FAIL, FIND_CLOSE_FAIL, FIND_NONE,
+    NONE, ATTR_FAIL, LOOKUP_FAIL, FIND_FAIL, FIND_CLOSE_FAIL,
     FIND_LONG, FIND_NEXT_FAIL, RMDIR_FAIL, NESTED_CWD
 };
 static enum fault fault;
 static int fail_unlink;
+static int visited;
 
-/* Fail a chosen number of unlink attempts, then use the real file. */
+/* Simulate a failure before deletion without changing the attributes. */
+static unsigned test_setattr(const char *path, unsigned attr)
+{
+    if (fault != ATTR_FAIL)
+        return _dos_setfileattr(path, attr);
+    errno = EACCES;
+    return 5;
+}
+
+/* Fail one unlink so an unintended retry would succeed. */
 static int test_unlink(const char *path)
 {
     if (!fail_unlink)
         return unlink(path);
-    --fail_unlink;
+    fail_unlink = 0;
     errno = EACCES;
     return -1;
 }
 
 /* Simulate a failed query of the destination during preparation. */
-static int test_stat(const char *path, struct stat *info)
+static int test_lstat(const char *path, struct stat *info)
 {
+    if (fault == FIND_LONG)
+        return lstat(ROOT, info);
     if (fault != LOOKUP_FAIL)
-        return stat(path, info);
+        return lstat(path, info);
     errno = EIO;
     return -1;
 }
 
-/* Return deterministic search errors or a synthetic long child. */
-static unsigned test_find(const char *path, unsigned mask, struct find_t *item)
+/* Use a real stream even when testing a synthetic long path. */
+static DIR *test_open(const char *path)
 {
-    if (fault == FIND_NONE)
-        return 18;
-    if (fault == FIND_FAIL) {
-        errno = EACCES;
-        return 5;
+    if (fault != FIND_FAIL)
+        return opendir(fault == FIND_LONG ? ROOT : path);
+    errno = EACCES;
+    return NULL;
+}
+
+/* Release the real handle before reporting a failed close. */
+static int test_close(DIR *stream)
+{
+    int rc = closedir(stream);
+
+    if (fault != FIND_CLOSE_FAIL)
+        return rc;
+    errno = EIO;
+    return -1;
+}
+
+/* Simulate an oversized child or interrupt a search after one visit. */
+static struct dirent *test_read(DIR *stream)
+{
+    static struct dirent item;
+
+    if (fault == FIND_LONG) {
+        strcpy(item.d_name, "LONG.BIN");
+        return &item;
     }
-    if (fault == FIND_LONG || fault == FIND_CLOSE_FAIL) {
-        memset(item, 0, sizeof(*item));
-        strcpy(item->name, "LONG.BIN");
-        return 0;
+    if (fault == FIND_NEXT_FAIL && visited) {
+        errno = EIO;
+        return NULL;
     }
-    return _dos_findfirst(path, mask, item);
+    return readdir(stream);
 }
 
-/* Synthetic searches own no system handle. */
-static unsigned test_findclose(struct find_t *item)
-{
-    if (fault == FIND_CLOSE_FAIL)
-        return 5;
-    return fault == FIND_LONG ? 0 : _dos_findclose(item);
-}
-
-/* Interrupt a real search after the first non-dot entry. */
-static unsigned test_next(struct find_t *item)
-{
-    if (fault == FIND_NEXT_FAIL && strcmp(item->name, ".") &&
-        strcmp(item->name, ".."))
-        return 5;
-    return _dos_findnext(item);
-}
-
-#define stat(p,s) test_stat(p,s)
+#define _dos_setfileattr test_setattr
+#define lstat test_lstat
 #define unlink test_unlink
-#define _dos_findnext test_next
+#define readdir test_read
 #define getcwd(p,n) (fault == NESTED_CWD ? \
     strcpy(p, "C:\\WORK\\TEST") : getcwd(p,n))
-#define _dos_findfirst test_find
-#define _dos_findclose test_findclose
+#define opendir test_open
+#define closedir test_close
 #define rmdir(p) (fault == RMDIR_FAIL ? (errno = EACCES, -1) : rmdir(p))
 #include "fs.c"
 #undef getcwd
 #undef rmdir
-#undef _dos_findclose
-#undef _dos_findfirst
-#undef _dos_findnext
+#undef closedir
+#undef opendir
+#undef readdir
 #undef unlink
-#undef stat
+#undef lstat
+#undef _dos_setfileattr
 
 static MkTree tree;
 static MkTree *handle;
@@ -99,6 +116,7 @@ void setUp(void)
 {
     fault = NONE;
     fail_unlink = 0;
+    visited = 0;
     memset(&tree, 0, sizeof(tree));
     strcpy(tree.destination, ROOT);
     owned = mkdir(ROOT) == 0;
@@ -145,21 +163,28 @@ static void wrong_type(void)
     TEST_ASSERT_EQUAL_INT(0, access(DIR_PATH, 0));
 }
 
-/* Restore hidden status after a retry fails, then allow another try. */
-static void unlink_retry(void)
+/* Stop before unlink when setting normal attributes fails. */
+static void attribute_failure(void)
+{
+    touch_file(SOURCE);
+    fault = ATTR_FAIL;
+    TEST_ASSERT_EQUAL_INT(-1, fs_delete(SOURCE, 0));
+    TEST_ASSERT_EQUAL_INT(EACCES, errno);
+    TEST_ASSERT_EQUAL_INT(0, access(SOURCE, 0));
+}
+
+/* A failed unlink leaves the file with restrictive bits cleared. */
+static void protected_unlink_failure(void)
 {
     unsigned attr;
 
-    TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
-    touch_file(FILE_PATH);
-    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(FILE_PATH, _A_HIDDEN));
-    fail_unlink = 2;
-    TEST_ASSERT_EQUAL_INT(-1, fs_delete(FILE_PATH, 0));
-    TEST_ASSERT_EQUAL_INT(EACCES, errno);
-    TEST_ASSERT_EQUAL_UINT(0, _dos_getfileattr(FILE_PATH, &attr));
-    TEST_ASSERT_TRUE(attr & _A_HIDDEN);
+    touch_file(SOURCE);
+    TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(SOURCE, RESTRICTIVE));
     fail_unlink = 1;
-    TEST_ASSERT_EQUAL_INT(0, fs_delete(FILE_PATH, 0));
+    TEST_ASSERT_EQUAL_INT(-1, fs_delete(SOURCE, 0));
+    TEST_ASSERT_EQUAL_INT(EACCES, errno);
+    TEST_ASSERT_EQUAL_UINT(0, _dos_getfileattr(SOURCE, &attr));
+    TEST_ASSERT_EQUAL_UINT(0, attr & RESTRICTIVE);
 }
 
 /* Do not retry deletion when no restrictive attributes can be cleared. */
@@ -183,7 +208,7 @@ static void replace_old(void)
     TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(DIR_PATH, _A_HIDDEN));
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_NOT_EMPTY,
         mktree_write(handle, MKTREE_EMPTY));
-    fail_unlink = 2;
+    fail_unlink = 1;
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_REMOVE,
         mktree_write(handle, MKTREE_REPLACE));
     TEST_ASSERT_EQUAL_INT(TREE_PREPARED, handle->state);
@@ -237,7 +262,7 @@ static void search_errors(void)
         mktree_write(handle, MKTREE_REPLACE));
     fault = FIND_CLOSE_FAIL;
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, mktree_write(handle, MKTREE_EMPTY));
-    fault = FIND_NONE;
+    fault = NONE;
     TEST_ASSERT_EQUAL_INT(0, mktree_write(handle, MKTREE_EMPTY));
     memset(path, 'X', sizeof(path));
     path[sizeof(path) - 1] = 0;
@@ -277,12 +302,15 @@ static void automatic_cleanup(void)
 
 /* Count every immediate child, allowing enumeration to continue. */
 static int count_child(void *context, const char *path,
-    const struct find_t *item)
+    const fs_item *item)
 {
     unsigned *count = context;
 
     (void)path;
     (void)item;
+    visited = 1;
+    errno = EIO;
+    _doserrno = 18;
     ++*count;
     return 1;
 }
@@ -307,6 +335,9 @@ static void interrupted_search(void)
     unsigned count = 0;
 
     touch_file(SOURCE);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ,
+        fs_scan(&tree, SOURCE, count_child, &count));
+    TEST_ASSERT_EQUAL_UINT(0, count);
     fault = FIND_NEXT_FAIL;
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ,
         fs_scan(&tree, ROOT, count_child, &count));
@@ -319,7 +350,8 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(wrong_type);
-    RUN_TEST(unlink_retry);
+    RUN_TEST(attribute_failure);
+    RUN_TEST(protected_unlink_failure);
     RUN_TEST(ordinary_unlink_failure);
     RUN_TEST(replace_old);
     RUN_TEST(locked_file);

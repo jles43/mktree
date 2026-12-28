@@ -141,7 +141,11 @@ errtest.obj : tests$(SEP)errtest.c errors.c $(LIB_HEADERS) &
 crctest.obj : tests$(SEP)crctest.c $(LIB_HEADERS) $(UNITY_HEADERS) makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
+!ifeqi TARGET LINUX
+fstest.obj : tests$(SEP)fslinux.c fs.c $(LIB_HEADERS) $(UNITY_HEADERS) makefile
+!else
 fstest.obj : tests$(SEP)fstest.c fs.c $(LIB_HEADERS) $(UNITY_HEADERS) makefile
+!endif
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
 treetest.obj : tests$(SEP)treetest.c mktree.c $(LIB_HEADERS) &
@@ -153,8 +157,12 @@ veritest.obj : tests$(SEP)veritest.c verify.c $(LIB_HEADERS) &
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
 CRCTEST.EXE : unity.obj crctest.obj crc32.obj
+!ifeqi TARGET LINUX
+FSTEST.EXE : unity.obj fstest.obj errors.obj
+!else
 FSTEST.EXE : unity.obj fstest.obj mktree.obj parser.obj errors.obj &
              crc32.obj path.obj
+!endif
 PATHTEST.EXE : unity.obj pathtest.obj path.obj
 VERITEST.EXE : unity.obj veritest.obj mktree.obj parser.obj errors.obj &
                crc32.obj path.obj fs.obj
@@ -163,14 +171,14 @@ TREETEST.EXE : unity.obj treetest.obj parser.obj errors.obj path.obj &
 ERRTEST.EXE : unity.obj unitymem.obj errtest.obj
 PARSTEST.EXE : unity.obj unitymem.obj parstest.obj errors.obj path.obj
 
-PORTABLE_TESTS = PATHTEST.EXE PARSTEST.EXE ERRTEST.EXE CRCTEST.EXE
+PORTABLE_TESTS = PATHTEST.EXE PARSTEST.EXE ERRTEST.EXE CRCTEST.EXE FSTEST.EXE
 !ifeqi TARGET LINUX
 UNIT_TESTS = $(PORTABLE_TESTS)
 !ifdef __UNIX__
 RUN_TESTS = 1
 !endif
 !else
-UNIT_TESTS = $(PORTABLE_TESTS) FSTEST.EXE TREETEST.EXE VERITEST.EXE
+UNIT_TESTS = $(PORTABLE_TESTS) TREETEST.EXE VERITEST.EXE
 !ifndef __UNIX__
 RUN_TESTS = 1
 !endif
@@ -182,8 +190,8 @@ unittest : .SYMBOLIC dirs $(UNIT_TESTS)
 	$(Q)$(OUT)PARSTEST.EXE
 	$(Q)$(OUT)ERRTEST.EXE
 	$(Q)$(OUT)CRCTEST.EXE
-!ifneqi TARGET LINUX
 	$(Q)$(OUT)FSTEST.EXE
+!ifneqi TARGET LINUX
 	$(Q)$(OUT)TREETEST.EXE
 	$(Q)$(OUT)VERITEST.EXE
 !endif

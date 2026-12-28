@@ -12,6 +12,7 @@ CC = gcc
 GCOV = gcov
 UNITY = tests/unity/src
 MEMORY = tests/unity/extras/memory/src
+CPPFLAGS += -D_POSIX_C_SOURCE=200809L
 INCLUDES = -Isrc -I$(UNITY) -I$(MEMORY) -DUNITY_EXCLUDE_FLOAT
 CFLAGS ?= -std=c99 -g -Wall -Wextra
 
@@ -26,7 +27,7 @@ $(error Unknown build mode)
 endif
 
 OUT = build/$(MODE)
-TESTS = $(addprefix $(OUT)/,pathtest parstest errtest crctest)
+TESTS = $(addprefix $(OUT)/,pathtest parstest errtest crctest fslinux)
 
 .PHONY: all lib mktree test example unittest coverage sanitize clean
 all lib mktree test example:
@@ -37,6 +38,7 @@ unittest: $(TESTS)
 	$(Q)$(OUT)/parstest
 	$(Q)$(OUT)/errtest
 	$(Q)$(OUT)/crctest
+	$(Q)$(OUT)/fslinux
 
 # parser.c and errors.c are included directly in their respective tests.
 # Count errors.c once, using errtest instead of the object linked by parstest.
@@ -54,7 +56,7 @@ coverage:
 	        rmdir "$$dir/$$sub"; \
 	    done
 	$(Q)cd build/coverage && $(GCOV) -b -c -r -s "$(CURDIR)/src" \
-	    path.gcno parstest.gcno errtest.gcno crc32.gcno
+	    path.gcno parstest.gcno errtest.gcno crc32.gcno fslinux.gcno
 
 sanitize:
 	$(Q)$(MAKE) MODE=sanitize unittest
@@ -64,6 +66,7 @@ $(OUT)/parstest: $(OUT)/parstest.o $(OUT)/unity_memory.o \
                  $(OUT)/errors.o $(OUT)/path.o
 $(OUT)/errtest: $(OUT)/errtest.o $(OUT)/unity_memory.o
 $(OUT)/crctest: $(OUT)/crctest.o $(OUT)/crc32.o
+$(OUT)/fslinux: $(OUT)/fslinux.o $(OUT)/errors.o
 
 $(TESTS): $(OUT)/unity.o
 	$(CC) $(LDFLAGS) $(FLAGS) -o $@ $^ $(LDLIBS)

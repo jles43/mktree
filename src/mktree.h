@@ -8,6 +8,12 @@
  * reentrancy are not guaranteed. Constructors share static buffers
  * and must never overlap, even for different handles. Synchronize
  * library calls in multithreaded tests. Prepared trees may coexist.
+ *
+ * Linux symbolic links are unsupported. Callers must keep all components
+ * of template, copy source and destination paths and the destination tree
+ * free of links. Parent components are not checked. A directory scan
+ * stops with an error on encountering a link. Do not change the tree
+ * concurrently with library operations.
  */
 typedef struct MkTree MkTree;
 

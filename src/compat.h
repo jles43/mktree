@@ -2,6 +2,7 @@
 #define MKTREE_COMPAT_H_INCLUDED
 
 #include <stdlib.h>
+#include <string.h>
 
 #if defined(__LINUX__) || defined(__linux__)
 #define MKTREE_LINUX
@@ -16,16 +17,43 @@
 #define _A_HIDDEN 0x02
 #define _A_SYSTEM 0x04
 
-/* Compare filesystem paths according to the host's case rules. */
+/* Let the caller's umask restrict permissions on new directories. */
+#define FS_MKDIR(path) mkdir(path, 0777)
+#define FS_ISDIR(item) S_ISDIR((item)->st_mode)
+
 #define PATH_SEP '/'
 #define PATH_CMP strcmp
 #define PATH_NCMP strncmp
 #else
 #include <dos.h>
+#include <strings.h>
+#define FS_MKDIR(path) mkdir(path)
+#define FS_ISDIR(item) (((item)->d_attr & _A_SUBDIR) != 0)
 
 #define PATH_SEP '\\'
-#define PATH_CMP stricmp
-#define PATH_NCMP strnicmp
+#define PATH_CMP strcasecmp
+#define PATH_NCMP strncasecmp
+#endif
+
+/* Reserve space when checking the directory name before opendir().
+ * On DOS and OS/2 Watcom appends \*.* and a terminating NUL in its
+ * internal buffer. Linux needs only the NUL, so keep the full name range.
+ */
+#ifdef MKTREE_LINUX
+#define FS_SCAN_SUFFIX 1
+#else
+#define FS_SCAN_SUFFIX sizeof("\\*.*")
+#endif
+
+/* DOS reports a normal end of search as ENOENT, native code 18.
+ * Clear both values before each read, since visitors may change them.
+ */
+#ifdef __DOS__
+#define FS_RESET_ERROR() (_doserrno = errno = 0)
+#define FS_READ_ERROR() (_doserrno == 18 ? 0 : errno)
+#else
+#define FS_RESET_ERROR() (errno = 0)
+#define FS_READ_ERROR() (errno)
 #endif
 
 #endif

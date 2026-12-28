@@ -30,7 +30,7 @@ static int test_scan(MkTree *tree, const char *path, fs_visitor visit,
     const char *name = strrchr(path, '\\');
     int rc = fs_scan(tree, path, visit, context);
 
-    if (!rc && fault == SEARCH_FAIL && name && !stricmp(name, "\\A"))
+    if (!rc && fault == SEARCH_FAIL && name && !PATH_CMP(name, "\\A"))
         return source_error(tree, path, EIO);
     return rc;
 }

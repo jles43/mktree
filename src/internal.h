@@ -60,15 +60,19 @@ void free_entries(MkTree *tree);
 uint32_t crc32_update(uint32_t crc, const void *data, size_t length);
 
 /* Search callbacks return nonzero to continue the current level. */
-struct find_t;
+#ifdef MKTREE_LINUX
+typedef struct stat fs_item;
+#else
+typedef struct dirent fs_item;
+#endif
 typedef int (*fs_visitor)(void *context, const char *path,
-    const struct find_t *item);
+    const fs_item *item);
 int fs_scan(MkTree *tree, const char *dir, fs_visitor visit, void *context);
 
 /* Destination operations, shared by writing and removal. */
 int fs_prepare(MkTree *tree, MkTreeWriteMode mode);
 int fs_finish(MkTree *tree);
-int delete_entry(const struct entry *entry);
+int remove_entries(MkTree *tree, const struct entry *dir);
 int fs_delete(const char *path, int directory);
 
 /* Record diagnostics with arguments appropriate to each error code. */

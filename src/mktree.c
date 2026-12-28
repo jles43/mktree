@@ -403,23 +403,6 @@ int mktree_write(MkTree *tree, MkTreeWriteMode mode)
     return rc;
 }
 
-/* Try every described entry child-first, preserving the first result. */
-static int remove_entries(MkTree *tree, const struct entry *dir)
-{
-    const struct entry *entry;
-    int rc = MKTREE_OK;
-
-    for (entry = dir->child; entry; entry = entry->next) {
-        if (entry->child && remove_entries(tree, entry))
-            rc = MKTREE_ERR_REMOVE;
-        if (delete_entry(entry)) {
-            removal_error(tree, entry->path, errno);
-            rc = MKTREE_ERR_REMOVE;
-        }
-    }
-    return rc;
-}
-
 /* Remove a written or partial tree, or clean an explicit root directly.
  * A failed cleanup disables further mutations but retains diagnostics.
  */

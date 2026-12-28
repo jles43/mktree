@@ -47,6 +47,11 @@ Only drive roots retain a trailing separator.
 
 ## Write and remove cycles
 
+On DOS and OS/2, MKTREE sets normal attributes before deleting a file or
+directory during replacement or removal. If setting attributes fails,
+deletion stops for that entry. If deletion fails, the cleared attributes
+are not restored.
+
 Prepare a handle once, then call `mktree_write()`, run the test and call
 `mktree_remove()` for each cycle. Check each return code. Diagnostics
 accumulate until `mktree_reset_errors()` or `mktree_release()`.

@@ -1,4 +1,4 @@
-#include <dos.h>
+#include <direct.h>
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -51,17 +51,18 @@ static int check_crc(MkTree *tree, const struct entry *entry)
  * proves a content mismatch, so avoid opening the file in that case.
  */
 static void check_file(struct verification *check, const struct entry *entry,
-    const struct find_t *item)
+    const fs_item *item)
 {
     MkTree *tree = check->tree;
     const struct file_properties *props = &entry->props;
+    unsigned long size = (unsigned long)item->d_size;
 
-    if (props->date && props->date != item->wr_date)
-        remember(check, date_error(tree, entry, item->wr_date));
-    if (props->has_time && props->time != item->wr_time)
-        remember(check, time_error(tree, entry, item->wr_time));
-    if (entry->size != item->size)
-        remember(check, size_error(tree, entry, item->size));
+    if (props->date && props->date != item->d_date)
+        remember(check, date_error(tree, entry, item->d_date));
+    if (props->has_time && props->time != item->d_time)
+        remember(check, time_error(tree, entry, item->d_time));
+    if (entry->size != size)
+        remember(check, size_error(tree, entry, size));
     else
         remember(check, check_crc(tree, entry));
 }
@@ -70,15 +71,15 @@ static void check_file(struct verification *check, const struct entry *entry,
  * report. Attribute differences still allow checking the contents.
  */
 static int check_child(void *context, const char *path,
-    const struct find_t *item)
+    const fs_item *item)
 {
     struct verification *check = context;
     struct entry *entry;
-    int directory = (item->attrib & _A_SUBDIR) != 0;
+    int directory = FS_ISDIR(item);
     unsigned required;
 
     for (entry = check->dir->child; entry; entry = entry->next) {
-        if (!stricmp(entry->path, path))
+        if (!PATH_CMP(entry->path, path))
             break;
     }
     if (!entry) {
@@ -92,8 +93,8 @@ static int check_child(void *context, const char *path,
     }
     entry->found = MATCHED;
     required = entry->props.attributes;
-    if ((item->attrib & required) != required)
-        remember(check, attributes_error(check->tree, entry, item->attrib));
+    if ((item->d_attr & required) != required)
+        remember(check, attributes_error(check->tree, entry, item->d_attr));
     if (!directory)
         check_file(check, entry, item);
     return 1;
