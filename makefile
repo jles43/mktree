@@ -1,4 +1,4 @@
-# Open Watcom 1.9, DOS or 32-bit OS/2
+# Open Watcom 1.9, DOS, 32-bit OS/2 or Linux (portable unit tests only)
 # Use wmake VERBOSE=1 to show auxiliary commands.
 !ifeq VERBOSE 1
 Q =
@@ -34,8 +34,14 @@ CC = wcc386
 CFLAGS = -bt=os2 -zq
 LINK_SYSTEM = os2v2
 STACK =
+!else ifeqi TARGET LINUX
+OUTDIR = build$(SEP)linux
+CC = wcc386
+CFLAGS = -bt=linux -zq -i=$(%WATCOM)$(SEP)lh
+LINK_SYSTEM = linux
+STACK =
 !else
-!error Invalid TARGET. Use TARGET=DOS or TARGET=OS2.
+!error Invalid TARGET. Use TARGET=DOS, TARGET=OS2 or TARGET=LINUX.
 !endif
 
 OUT = $(OUTDIR)$(SEP)
@@ -56,9 +62,15 @@ TEST_FLAGS = $(UNITY_FLAGS) -i=src -i=$(UNITY) -i=$(MEMORY)
 .obj : $(OBJDIR)
 .exe : $(OUTDIR)
 
+!ifeqi TARGET LINUX
+all lib archive mktree example functest test : .SYMBOLIC
+	$(Q)echo Linux currently supports only unittest and clean.
+	$(Q)%abort
+!else
 all : .SYMBOLIC lib mktree
 
 mktree : .SYMBOLIC dirs MKTREE.EXE
+!endif
 
 dirs : .SYMBOLIC
 	$(Q)if not exist build mkdir build
@@ -84,6 +96,7 @@ DOSMODEL = h
 !endif
 !endif
 
+!ifneqi TARGET LINUX
 !ifdef DOSMODEL
 lib : .SYMBOLIC
 	$(Q)wmake -h $(__MAKEOPTS__) TARGET=DOS LIBMODEL=$(DOSMODEL) &
@@ -99,6 +112,7 @@ $(LIBRARY) : mktree.obj parser.obj errors.obj fs.obj &
 	wlib -q -n -b $^@ @<<
 $<
 <<
+!endif
 
 unity : .SYMBOLIC dirs unity.obj
 
@@ -149,18 +163,32 @@ TREETEST.EXE : unity.obj treetest.obj parser.obj errors.obj path.obj &
 ERRTEST.EXE : unity.obj unitymem.obj errtest.obj
 PARSTEST.EXE : unity.obj unitymem.obj parstest.obj errors.obj path.obj
 
-unittest : .SYMBOLIC dirs PATHTEST.EXE PARSTEST.EXE ERRTEST.EXE &
-           CRCTEST.EXE FSTEST.EXE TREETEST.EXE VERITEST.EXE
+PORTABLE_TESTS = PATHTEST.EXE PARSTEST.EXE ERRTEST.EXE CRCTEST.EXE
+!ifeqi TARGET LINUX
+UNIT_TESTS = $(PORTABLE_TESTS)
 !ifdef __UNIX__
-	$(Q)echo Run PATHTEST PARSTEST ERRTEST CRCTEST FSTEST TREETEST VERITEST.
+RUN_TESTS = 1
+!endif
 !else
+UNIT_TESTS = $(PORTABLE_TESTS) FSTEST.EXE TREETEST.EXE VERITEST.EXE
+!ifndef __UNIX__
+RUN_TESTS = 1
+!endif
+!endif
+
+unittest : .SYMBOLIC dirs $(UNIT_TESTS)
+!ifdef RUN_TESTS
 	$(Q)$(OUT)PATHTEST.EXE
 	$(Q)$(OUT)PARSTEST.EXE
 	$(Q)$(OUT)ERRTEST.EXE
 	$(Q)$(OUT)CRCTEST.EXE
+!ifneqi TARGET LINUX
 	$(Q)$(OUT)FSTEST.EXE
 	$(Q)$(OUT)TREETEST.EXE
 	$(Q)$(OUT)VERITEST.EXE
+!endif
+!else
+	$(Q)echo Run $(UNIT_TESTS) on $(TARGET).
 !endif
 
 path.obj : path.c $(LIB_HEADERS) makefile
@@ -172,6 +200,7 @@ mktree.obj : mktree.c $(LIB_HEADERS) makefile
 parser.obj : parser.c $(LIB_HEADERS) makefile
 errors.obj : errors.c $(LIB_HEADERS) makefile
 
+!ifneqi TARGET LINUX
 example : .SYMBOLIC dirs EXAMPLE.EXE
 !ifdef __UNIX__
 	$(Q)echo Run $(OUT)EXAMPLE.EXE on $(TARGET).
@@ -207,6 +236,7 @@ test : .SYMBOLIC functest
 	$(Q)echo Run $(OUT)FUNCTEST.EXE from the project root on $(TARGET).
 !else
 	$(Q)$(OUT)FUNCTEST.EXE
+!endif
 !endif
 
 FUNCTEST.EXE PARSTEST.EXE ERRTEST.EXE TREETEST.EXE &
