@@ -1,5 +1,4 @@
 #include <ctype.h>
-#include <dos.h>
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
@@ -40,7 +39,7 @@ static int normalize_path(char *path)
                 return 0;
             if (*p == '\0')
                 return 1;
-            *p = '\\';
+            *p = PATH_SEP;
             component = p + 1;
         } else if ((unsigned char)*p < ' ' ||
                    strchr("\\:\"<>|?*", *p) != NULL) {
@@ -57,7 +56,9 @@ static char *skip_spaces(char *text)
     return text;
 }
 
-/* Read an unsigned decimal and advance the cursor. Return 1 on success. */
+/* Parse a decimal in the same 32-bit range on all hosts. Advance the
+ * cursor over the digits and return zero on overflow or missing input.
+ */
 static int read_decimal(char **text, unsigned long *value)
 {
     char *end;
@@ -67,6 +68,10 @@ static int read_decimal(char **text, unsigned long *value)
     errno = 0;
     *value = strtoul(*text, &end, 10);
     *text = end;
+#if ULONG_MAX > UINT32_MAX
+    if (*value > UINT32_MAX)
+        return 0;
+#endif
     return errno != ERANGE;
 }
 
@@ -111,7 +116,7 @@ static unsigned parse_date(unsigned long value)
     unsigned day = (unsigned)(value % 100UL);
     unsigned days;
 
-    if (value > 21071231UL || year < 1980 || year > 2107 ||
+    if (value < 19800101UL || value > 21071231UL ||
         month < 1 || month > 12)
         return 0;
     days = days_in_month[month - 1];
@@ -247,13 +252,16 @@ static const char *file_destination(char *record, char *path, size_t capacity,
     if (*end == '\0' || *skip_spaces(end) == '\0')
         return "expected F name content";
     *end++ = '\0';
-    if (strchr(name, '/') != NULL || !normalize_path(name) ||
-        strlen(name) > NAME_MAX)
+    if (strchr(name, '/') != NULL || !normalize_path(name))
         return "invalid file name";
+#ifndef MKTREE_LINUX
+    if (strlen(name) > NAME_MAX)
+        return "invalid file name";
+#endif
     if (strlen(name) + 1 >= capacity - dir_length)
         return "destination path is too long";
 
-    path[dir_length] = '\\';
+    path[dir_length] = PATH_SEP;
     strcpy(path + dir_length + 1, name);
     *content = skip_spaces(end);
     return NULL;
@@ -264,8 +272,23 @@ static int inside_destination(const MkTree *tree, const char *path)
 {
     size_t n = strlen(tree->destination);
 
-    return strnicmp(tree->destination, path, n) == 0 &&
-        (path[n] == 0 || path[n] == '\\' || tree->destination[n - 1] == '\\');
+    return PATH_NCMP(tree->destination, path, n) == 0 &&
+        (path[n] == 0 || path[n] == PATH_SEP ||
+         tree->destination[n - 1] == PATH_SEP);
+}
+
+/* Only relative copy sources inherit the template directory. Linux
+ * treats a backslash or drive-like prefix as part of the file name.
+ */
+static int relative_source(const char *source, size_t length)
+{
+#ifdef MKTREE_LINUX
+    (void)length;
+    return source[0] != '/';
+#else
+    return source[0] != '\\' && source[0] != '/' &&
+        (length < 2 || source[1] != ':');
+#endif
 }
 
 /* Resolve a source relative to the template without opening it. */
@@ -275,14 +298,13 @@ static const char *resolve_source(const struct parser *parser, char *source,
     char path[_MAX_PATH];
     size_t prefix = 0;
 
-    if (source[0] != '\\' && source[0] != '/' &&
-        (length < 2 || source[1] != ':'))
+    if (relative_source(source, length))
         prefix = parser->base_length;
     if (prefix >= sizeof(path))
         return "copy source path is too long";
     memcpy(path, parser->base_dir, prefix);
-    if (prefix && path[prefix - 1] != '\\')
-        path[prefix++] = '\\';
+    if (prefix && path[prefix - 1] != PATH_SEP)
+        path[prefix++] = PATH_SEP;
     if (length >= sizeof(path) - prefix)
         return "copy source path is too long";
     memcpy(path + prefix, source, length);
@@ -350,7 +372,7 @@ static struct entry **child_slot(struct entry *parent, const char *path)
 {
     struct entry **slot = &parent->child;
 
-    while (*slot && stricmp((*slot)->path, path))
+    while (*slot && PATH_CMP((*slot)->path, path))
         slot = &(*slot)->next;
     return slot;
 }
@@ -399,17 +421,21 @@ static const char *parse_directory(MkTree *tree, struct entry *item,
     }
     if (!normalize_path(path))
         return "invalid relative directory path";
+    if (!root)
+        return "missing destination path";
+    if (tree->root.path[root - 1] == PATH_SEP)
+        --root;
     if (root + 1 + strlen(path) >= _MAX_PATH)
         return "destination path is too long";
     strcpy(item->path, tree->root.path);
-    item->path[root] = '\\';
+    item->path[root] = PATH_SEP;
     strcpy(item->path + root + 1, path);
     *parent = &tree->root;
     path = item->path + root + 1;
-    while ((slash = strchr(path, '\\')) != NULL) {
+    while ((slash = strchr(path, PATH_SEP)) != NULL) {
         *slash = 0;
         *parent = *child_slot(*parent, item->path);
-        *slash = '\\';
+        *slash = PATH_SEP;
         if (!*parent || (*parent)->kind != DIRECTORY_ENTRY)
             return "parent directory must be declared first";
         path = slash + 1;
@@ -555,7 +581,7 @@ int parse_string(MkTree *tree, const char *data, const char *base_dir)
 int parse_template(MkTree *tree, FILE *input)
 {
     struct parser parser = { 0 };
-    const char *slash = strrchr(tree->template_path, '\\');
+    const char *slash = strrchr(tree->template_path, PATH_SEP);
     size_t count;
     int rc;
     int last;

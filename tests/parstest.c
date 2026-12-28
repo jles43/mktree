@@ -5,6 +5,20 @@
 #include "unity_memory.h"
 #include "internal.h"
 
+#ifdef MKTREE_LINUX
+#define ROOT "/"
+#define SEP "/"
+#define ABS_SOURCE "/B"
+#define INSIDE "/TEST/A"
+#else
+#define ROOT "C:\\"
+#define SEP "\\"
+#define ABS_SOURCE "C:/B"
+#define INSIDE "C:/test/A"
+#endif
+#define DEST ROOT "TEST"
+#define BASE ROOT "TESTS"
+
 static int fail_path;
 static int fail_read;
 
@@ -38,8 +52,8 @@ void setUp(void)
     memset(&tree, 0, sizeof(tree));
     tree.root.path = tree.destination;
     tree.root.kind = DIRECTORY_ENTRY;
-    strcpy(tree.template_path, "C:\\TESTS\\CASE.TRE");
-    strcpy(tree.destination, "C:\\TEST");
+    strcpy(tree.template_path, BASE SEP "CASE.TRE");
+    strcpy(tree.destination, DEST);
 }
 
 /* Release partial trees even when an assertion aborts a test. */
@@ -83,16 +97,16 @@ static void directory_order(void)
     TEST_ASSERT_NOT_NULL(root);
     TEST_ASSERT_EQUAL_UINT32(2, root->line);
     TEST_ASSERT_EQUAL_UINT(_A_HIDDEN, root->props.attributes);
-    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\OTHER", root->next->path);
+    TEST_ASSERT_EQUAL_STRING(DEST SEP "OTHER", root->next->path);
     TEST_ASSERT_NULL(root->next->next);
     TEST_ASSERT_NULL(root->next->child);
     sub = root->child;
     TEST_ASSERT_NOT_NULL(sub);
-    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\ROOT\\SUB", sub->path);
-    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\ROOT\\LAST", sub->next->path);
+    TEST_ASSERT_EQUAL_STRING(DEST SEP "ROOT" SEP "SUB", sub->path);
+    TEST_ASSERT_EQUAL_STRING(DEST SEP "ROOT" SEP "LAST", sub->next->path);
     TEST_ASSERT_NULL(sub->next->next);
     TEST_ASSERT_EQUAL_UINT32(5, sub->child->line);
-    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\ROOT\\SUB\\DEEP\\X",
+    TEST_ASSERT_EQUAL_STRING(DEST SEP "ROOT" SEP "SUB" SEP "DEEP" SEP "X",
         sub->child->child->path);
     TEST_ASSERT_EQUAL_UINT32(6, sub->child->child->line);
 }
@@ -145,12 +159,66 @@ static void copy_sources(void)
 {
     const struct entry *file;
 
-    parse("D T\nF A copy \"sub/a b\" hidden\nF B copy C:/B", MKTREE_OK);
+    parse("D T\nF A copy \"sub/a b\" hidden\nF B copy " ABS_SOURCE, MKTREE_OK);
     file = tree.root.child->child;
     TEST_ASSERT_NOT_NULL(file);
-    TEST_ASSERT_EQUAL_STRING("C:\\TESTS\\sub\\a b", file->data);
-    TEST_ASSERT_EQUAL_STRING("C:\\B", file->next->data);
+    TEST_ASSERT_EQUAL_STRING(BASE SEP "sub" SEP "a b", file->data);
+    TEST_ASSERT_EQUAL_STRING(ROOT "B", file->next->data);
 }
+
+/* Check lookup of parents and duplicate names with different case. */
+static void name_case(void)
+{
+#ifdef MKTREE_LINUX
+    parse("D T\nF A \"\"\nF a \"\"\nD t\nD t/B", MKTREE_OK);
+    TEST_ASSERT_EQUAL_STRING(DEST "/t/B", tree.root.child->next->child->path);
+    free_entries(&tree);
+    parse("D T\nD t/B", MKTREE_ERR_INVALID_TEMPLATE);
+#else
+    parse("D T\nD t/B", MKTREE_OK);
+    free_entries(&tree);
+    parse("D T\nD t", MKTREE_ERR_INVALID_TEMPLATE);
+#endif
+}
+
+/* Resolve copies against a string template's base without a separator. */
+static void string_copies(void)
+{
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK,
+        parse_string(&tree, "D T\nF X copy sub/A", BASE));
+    TEST_ASSERT_EQUAL_STRING(BASE SEP "sub" SEP "A",
+        tree.root.child->child->data);
+    free_entries(&tree);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_TEMPLATE,
+        parse_string(&tree, "D T\nF X copy ../TEST/A", BASE));
+}
+
+/* Root destinations need just one separator for their first child. */
+static void root_destination(void)
+{
+    strcpy(tree.destination, ROOT);
+    TEST_ASSERT_EQUAL_INT(MKTREE_OK, parse_string(&tree, "D X", ROOT));
+    TEST_ASSERT_EQUAL_STRING(ROOT "X", tree.root.child->path);
+    free_entries(&tree);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_TEMPLATE,
+        parse_string(&tree, "D X\nF A copy B", ROOT));
+}
+
+#ifdef MKTREE_LINUX
+/* Preserve Linux source spelling and long file names under both compilers. */
+static void linux_paths(void)
+{
+    const struct entry *file;
+
+    parse("D T\nF A copy /test/A\nF B copy C:/B\nF C copy \\file\n"
+        "F ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz \"\"",
+        MKTREE_OK);
+    file = tree.root.child->child;
+    TEST_ASSERT_EQUAL_STRING("/test/A", file->data);
+    TEST_ASSERT_EQUAL_STRING(BASE "/C:/B", file->next->data);
+    TEST_ASSERT_EQUAL_STRING(BASE "/\\file", file->next->next->data);
+}
+#endif
 
 /* Check leap days, DOS boundaries and the two-second time resolution. */
 static void date_and_time(void)
@@ -161,6 +229,9 @@ static void date_and_time(void)
     TEST_ASSERT_EQUAL_UINT(0, parse_date(21000229UL));
     TEST_ASSERT_EQUAL_UINT(0, parse_date(19791231UL));
     TEST_ASSERT_EQUAL_UINT(0, parse_date(21080101UL));
+    TEST_ASSERT_EQUAL_UINT(0, parse_date(20240001UL));
+    TEST_ASSERT_EQUAL_UINT(0, parse_date(20241301UL));
+    TEST_ASSERT_EQUAL_UINT(0, parse_date(20240400UL));
     TEST_ASSERT_EQUAL_UINT(0, parse_date(20240431UL));
     parse("D T\nF A \"\" date 20240229 time 123457", MKTREE_OK);
     TEST_ASSERT_EQUAL_UINT(0x585d, tree.root.child->child->props.date);
@@ -176,7 +247,7 @@ static void reject_records(const char * const *cases)
     for (; *cases; ++cases) {
         memset(&parser, 0, sizeof(parser));
         parser.tree = &tree;
-        parser.base_dir = "C:\\TESTS\\";
+        parser.base_dir = BASE SEP;
         parser.base_length = strlen(parser.base_dir);
         parser.number = 1;
         strcpy(line, "D T");
@@ -196,8 +267,9 @@ static void invalid_paths(void)
 {
     static const char * const cases[] = {
         "D ", "D /T", "D T/", "D T//A", "D ..", "D T/..", "D X.",
-        "D C:/A", "D T\\B", "D t", "D A/B", "D T/ A", "D A ",
-        "F A", "F A/B \"\"", "F .. \"\"", "F X copy C:/test/A", NULL
+        "D T/\tA", "D C:/A", "D T\\B", "D T", "D A/B", "D T/ A", "D A ",
+        "F A", "F A   ", "F A/B \"\"", "F .. \"\"", "F X copy " INSIDE,
+        "F X copy ../TEST", "F X copy " ROOT "../X", NULL
     };
 
     reject_records(cases);
@@ -210,12 +282,30 @@ static void invalid_content(void)
 {
     static const char * const cases[] = {
         "Z X", "F A other", "F A \"open", "F A \"\\x\"",
+        "F A hex", "F A hex 0/", "F A hex :0", "F A copy",
+        "F A random", "F A random 123",
         "F A hex 0", "F A hex GF", "F A hex ", "F A copy ",
         "F A copy \"\"", "F A copy \"open", "F A random -1@1",
-        "F A random 1@", "F A random 4294967296@1", NULL
+        "F A random 1@", "F A random 4294967296@1",
+        "F A random 1@4294967296", "F A random 1@18446744073709551616",
+        NULL
     };
 
     reject_records(cases);
+}
+
+/* Accept tabs at token boundaries and the largest 32-bit seed. */
+static void tab_separators(void)
+{
+    const struct entry *file;
+
+    parse("D T\nF A hex\t00\thidden\nF B copy\tSRC\n"
+        "F C random\t0@4294967295\ttime\t000000", MKTREE_OK);
+    file = tree.root.child->child;
+    TEST_ASSERT_EQUAL_UINT(_A_HIDDEN, file->props.attributes);
+    TEST_ASSERT_EQUAL_STRING(BASE SEP "SRC", file->next->data);
+    TEST_ASSERT_EQUAL_UINT32(0xffffffffUL, file->next->next->seed);
+    TEST_ASSERT_TRUE(file->next->next->props.has_time);
 }
 
 /* Reject duplicate, malformed and incomplete property combinations. */
@@ -223,6 +313,10 @@ static void invalid_properties(void)
 {
     static const char * const cases[] = {
         "F A \"\"hidden", "F A \"\" hidden hidden", "F A \"\" mystery",
+        "F A \"\" secret", "F A \"\" year", "F A \"\" date 2024",
+        "F A \"\" date unknown", "F A \"\" time unknown",
+        "F A \"\" date 20240401 date 20240401 time 000000",
+        "F A \"\" time 006000", "F A \"\" time 000060",
         "F A \"\" date 20230229", "F A \"\" date 20240229",
         "F A \"\" time 12345", "F A \"\" time 240000",
         "F A \"\" time 000000 time 010101", NULL
@@ -258,7 +352,7 @@ static void record_limit(void)
 /* The destination must not contain the input template. */
 static void protected_template(void)
 {
-    strcpy(tree.destination, "C:\\TESTS");
+    strcpy(tree.destination, BASE);
     parse("D A", MKTREE_ERR_INVALID_TEMPLATE);
     TEST_ASSERT_NULL(tree.root.child);
 }
@@ -277,10 +371,13 @@ static void path_limits(void)
     memset(source, 'a', sizeof(source) - 1);
     source[sizeof(source) - 1] = 0;
     parser.tree = &tree;
-    parser.base_dir = "C:\\TESTS\\";
+    parser.base_dir = BASE SEP;
     parser.base_length = strlen(parser.base_dir);
     TEST_ASSERT_NOT_NULL(resolve_source(&parser, source, strlen(source),
         tree.destination));
+    parser.base_dir = source;
+    parser.base_length = strlen(source);
+    TEST_ASSERT_NOT_NULL(resolve_source(&parser, "X", 1, tree.destination));
     TEST_ASSERT_FALSE(normalize_path(source));
     source[_MAX_PATH - 1] = 0;
     strcpy(tree.destination, source);
@@ -290,8 +387,12 @@ static void path_limits(void)
 /* Reject an unprepared handle before reading a template. */
 static void missing_destination(void)
 {
+    strcpy(tree.template_path, "CASE.TRE");
+    parse("D T", MKTREE_ERR_INVALID_PATH);
     tree.destination[0] = 0;
     parse("D T", MKTREE_ERR_INVALID_PATH);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_TEMPLATE,
+        parse_string(&tree, "D T", ROOT));
     TEST_ASSERT_NULL(tree.root.child);
 }
 
@@ -335,7 +436,7 @@ static void endings(void)
     for (i = 0; cases[i]; ++i) {
         strcpy(data, cases[i]);
         strcat(data, "D A");
-        TEST_ASSERT_EQUAL_INT(MKTREE_OK, parse_string(&tree, data, "C:\\"));
+        TEST_ASSERT_EQUAL_INT(MKTREE_OK, parse_string(&tree, data, ROOT));
         TEST_ASSERT_EQUAL_UINT32(i < 4 ? 2 : 3, tree.root.child->line);
         free_entries(&tree);
     }
@@ -367,7 +468,7 @@ static void feed_chunks(size_t step)
         tree.root.child->child->data);
     file = tree.root.child->child->next->child;
     TEST_ASSERT_EQUAL_UINT32(5, file->line);
-    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\T\\B\\B", file->path);
+    TEST_ASSERT_EQUAL_STRING(DEST SEP "T" SEP "B" SEP "B", file->path);
     TEST_ASSERT_EQUAL_UINT32(2, file->count);
     free_entries(&tree);
 }
@@ -426,8 +527,8 @@ static void exact_blocks(void)
     memcpy(data + BUFFER_SIZE - 1, "D B", 3);
     memcpy(data + sizeof(data) - 3, "D C", 3);
     parse_bytes(data, sizeof(data), MKTREE_OK);
-    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\B", tree.root.child->next->path);
-    TEST_ASSERT_EQUAL_STRING("C:\\TEST\\C", tree.root.child->next->next->path);
+    TEST_ASSERT_EQUAL_STRING(DEST SEP "B", tree.root.child->next->path);
+    TEST_ASSERT_EQUAL_STRING(DEST SEP "C", tree.root.child->next->next->path);
 }
 
 /* Count payload bytes only, even when the file buffer splits a record. */
@@ -475,9 +576,16 @@ int main(void)
     RUN_TEST(binary_content);
     RUN_TEST(random_limits);
     RUN_TEST(copy_sources);
+    RUN_TEST(name_case);
+    RUN_TEST(string_copies);
+    RUN_TEST(root_destination);
+#ifdef MKTREE_LINUX
+    RUN_TEST(linux_paths);
+#endif
     RUN_TEST(date_and_time);
     RUN_TEST(invalid_paths);
     RUN_TEST(invalid_content);
+    RUN_TEST(tab_separators);
     RUN_TEST(invalid_properties);
     RUN_TEST(missing_directory);
     RUN_TEST(embedded_terminators);

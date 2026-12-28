@@ -15,8 +15,17 @@
 #define _A_RDONLY 0x01
 #define _A_HIDDEN 0x02
 #define _A_SYSTEM 0x04
+
+/* Compare filesystem paths according to the host's case rules. */
+#define PATH_SEP '/'
+#define PATH_CMP strcmp
+#define PATH_NCMP strncmp
 #else
 #include <dos.h>
+
+#define PATH_SEP '\\'
+#define PATH_CMP stricmp
+#define PATH_NCMP strnicmp
 #endif
 
 #endif
