@@ -3,8 +3,9 @@
 #include <string.h>
 #include "unity.h"
 #include "unity_memory.h"
+#include "internal.h"
 
-static int fail_fullpath;
+static int fail_path;
 static int fail_read;
 
 /* Simulate a stream error on the selected block read. */
@@ -19,16 +20,11 @@ static int test_error(FILE *fp)
 #undef ferror
 #define ferror test_error
 
-/* Inject a runtime path failure only for the test that requests it. */
-static char *test_fullpath(char *buffer, const char *path, size_t size)
-{
-    return fail_fullpath ? NULL : _fullpath(buffer, path, size);
-}
-
-#define _fullpath test_fullpath
+/* Inject failure only in the parser's call to the path module. */
+#define resolve_path(out,p) (fail_path ? NULL : resolve_path(out,p))
 /* Exercise private helpers without exporting them from the parser. */
 #include "parser.c"
-#undef _fullpath
+#undef resolve_path
 #undef ferror
 
 static MkTree tree;
@@ -38,7 +34,7 @@ static FILE *input;
 void setUp(void)
 {
     UnityMalloc_StartTest();
-    fail_fullpath = fail_read = 0;
+    fail_path = fail_read = 0;
     memset(&tree, 0, sizeof(tree));
     tree.root.path = tree.destination;
     tree.root.kind = DIRECTORY_ENTRY;
@@ -302,7 +298,7 @@ static void missing_destination(void)
 /* A failed source resolution must not append a file. */
 static void unresolved_source(void)
 {
-    fail_fullpath = 1;
+    fail_path = 1;
     parse("D T\nF A copy FILE.BIN", MKTREE_ERR_INVALID_TEMPLATE);
     TEST_ASSERT_NOT_NULL(tree.root.child);
     TEST_ASSERT_NULL(tree.root.child->child);

@@ -24,7 +24,7 @@ static int choose_destination(MkTree *tree)
         + now.hsecond;
     for (i = 0; i < 256; ++i) {
         sprintf(name, "MT%06lX", seed + i);
-        if (!_fullpath(tree->destination, name, _MAX_PATH))
+        if (!resolve_path(tree->destination, name))
             return path_error(tree, name);
         if (stat(tree->destination, &info) == 0)
             continue;
@@ -49,29 +49,6 @@ static int load_template(MkTree *tree)
     return rc;
 }
 
-/* Strip trailing separators before OS/2 resolves an absent directory.
- * Preserve the separator in a drive root or current-drive root.
- */
-static int resolve_directory(MkTree *tree, const char *dest, char *out)
-{
-    char path[_MAX_PATH];
-    size_t minimum = dest[1] == ':' ? 3 : 1;
-    size_t length = strlen(dest);
-
-    while (length > minimum && strchr("\\/", dest[length - 1]))
-        --length;
-    if (length >= sizeof(path))
-        return path_error(tree, dest);
-    memcpy(path, dest, length);
-    path[length] = 0;
-    if (!_fullpath(out, path, _MAX_PATH))
-        return path_error(tree, dest);
-    length = strlen(out);
-    while (length > 3 && out[length - 1] == '\\')
-        out[--length] = 0;
-    return MKTREE_OK;
-}
-
 /* Allocate the handle first so preparation failures retain diagnostics. */
 static int prepare_destination(MkTree **out, const char *dest)
 {
@@ -90,7 +67,9 @@ static int prepare_destination(MkTree **out, const char *dest)
     }
     if (!*dest)
         return argument_error(tree);
-    return resolve_directory(tree, dest, tree->destination);
+    if (!resolve_path(tree->destination, dest))
+        return path_error(tree, dest);
+    return MKTREE_OK;
 }
 
 /* Return an owned handle even on preparation errors, if allocated. */
@@ -105,7 +84,7 @@ int mktree_create(
         return rc;
     if (!template_path || !*template_path)
         return argument_error(*tree);
-    if (!_fullpath((*tree)->template_path, template_path, _MAX_PATH))
+    if (!resolve_path((*tree)->template_path, template_path))
         return path_error(*tree, template_path);
     rc = load_template(*tree);
     (*tree)->state = rc ? TREE_INVALID : TREE_PREPARED;
@@ -121,8 +100,7 @@ int mktree_create_from_string(
     const char *base_dir,
     const char *destination)
 {
-    char base[_MAX_PATH + 1];
-    size_t length;
+    char base[_MAX_PATH];
     int rc = prepare_destination(tree, destination);
 
     if (rc)
@@ -130,12 +108,10 @@ int mktree_create_from_string(
     strcpy((*tree)->template_path, "<string>");
     if (!template_data || (base_dir && !*base_dir))
         return argument_error(*tree);
-    rc = resolve_directory(*tree, base_dir ? base_dir : ".", base);
-    if (rc)
-        return rc;
-    length = strlen(base);
-    if (base[length - 1] != '\\')
-        strcpy(base + length, "\\");
+    if (!base_dir)
+        base_dir = ".";
+    if (!resolve_path(base, base_dir))
+        return path_error(*tree, base_dir);
     rc = parse_string(*tree, template_data, base);
     (*tree)->state = rc ? TREE_INVALID : TREE_PREPARED;
     return rc;

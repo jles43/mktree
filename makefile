@@ -94,7 +94,7 @@ lib : .SYMBOLIC archive
 archive : .SYMBOLIC dirs $(LIBRARY)
 
 $(LIBRARY) : mktree.obj parser.obj errors.obj fs.obj &
-              crc32.obj verify.obj
+              crc32.obj verify.obj path.obj
 	wlib -q -n -b $^@ @<<
 $<
 <<
@@ -108,6 +108,10 @@ unity.obj : $(UNITY)unity.c $(UNITY_HEADERS) makefile
 	$(CC) $(CFLAGS) $(UNITY_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
 unitymem.obj : $(MEMORY)unity_memory.c $(MEMORY)unity_memory.h &
+               $(UNITY_HEADERS) makefile
+	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
+
+pathtest.obj : tests$(SEP)pathtest.c internal.h mktree.h &
                $(UNITY_HEADERS) makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
@@ -128,22 +132,26 @@ veritest.obj : tests$(SEP)veritest.c verify.c fs.c internal.h mktree.h &
                $(UNITY_HEADERS) makefile
 	$(CC) $(CFLAGS) $(TEST_FLAGS) -fo=$(OBJ)$^&.obj $[@
 
+PATHTEST.EXE : unity.obj pathtest.obj path.obj
 VERITEST.EXE : unity.obj veritest.obj mktree.obj parser.obj errors.obj &
-               crc32.obj
-TREETEST.EXE : unity.obj treetest.obj parser.obj errors.obj
+               crc32.obj path.obj
+TREETEST.EXE : unity.obj treetest.obj parser.obj errors.obj path.obj
 ERRTEST.EXE : unity.obj unitymem.obj errtest.obj
-PARSTEST.EXE : unity.obj unitymem.obj parstest.obj errors.obj
+PARSTEST.EXE : unity.obj unitymem.obj parstest.obj errors.obj path.obj
 
-unittest : .SYMBOLIC dirs PARSTEST.EXE ERRTEST.EXE TREETEST.EXE VERITEST.EXE
+unittest : .SYMBOLIC dirs PATHTEST.EXE PARSTEST.EXE ERRTEST.EXE &
+           TREETEST.EXE VERITEST.EXE
 !ifdef __UNIX__
-	$(Q)echo Run PARSTEST, ERRTEST, TREETEST and VERITEST on $(TARGET).
+	$(Q)echo Run PATHTEST, PARSTEST, ERRTEST, TREETEST and VERITEST.
 !else
+	$(Q)$(OUT)PATHTEST.EXE
 	$(Q)$(OUT)PARSTEST.EXE
 	$(Q)$(OUT)ERRTEST.EXE
 	$(Q)$(OUT)TREETEST.EXE
 	$(Q)$(OUT)VERITEST.EXE
 !endif
 
+path.obj : path.c internal.h mktree.h makefile
 verify.obj : verify.c internal.h mktree.h makefile
 fs.obj : fs.c internal.h mktree.h makefile
 crc32.obj : crc32.c internal.h mktree.h makefile
@@ -190,7 +198,7 @@ test : .SYMBOLIC functest
 !endif
 
 FUNCTEST.EXE PARSTEST.EXE ERRTEST.EXE TREETEST.EXE &
-VERITEST.EXE :
+VERITEST.EXE PATHTEST.EXE :
 	$(LINKER) @<<
 option quiet
 system $(LINK_SYSTEM)
@@ -210,7 +218,7 @@ clean : .SYMBOLIC
 !endif
 	$(Q)rm -f $(OBJ)*.obj $(OUT)MKTREE.EXE $(OUT)FUNCTEST.EXE
 	$(Q)rm -f $(OUT)PARSTEST.EXE $(OUT)ERRTEST.EXE $(OUT)TREETEST.EXE
-	$(Q)rm -f $(OUT)VERITEST.EXE $(OUT)EXAMPLE.EXE
+	$(Q)rm -f $(OUT)PATHTEST.EXE $(OUT)VERITEST.EXE $(OUT)EXAMPLE.EXE
 !else
 	$(Q)if exist $(OUT)mktree.lib del $(OUT)mktree.lib
 !ifeqi TARGET DOS
@@ -222,6 +230,7 @@ clean : .SYMBOLIC
 	$(Q)if exist $(OBJ)*.obj del $(OBJ)*.obj
 	$(Q)if exist $(OUT)MKTREE.EXE del $(OUT)MKTREE.EXE
 	$(Q)if exist $(OUT)FUNCTEST.EXE del $(OUT)FUNCTEST.EXE
+	$(Q)if exist $(OUT)PATHTEST.EXE del $(OUT)PATHTEST.EXE
 	$(Q)if exist $(OUT)PARSTEST.EXE del $(OUT)PARSTEST.EXE
 	$(Q)if exist $(OUT)ERRTEST.EXE del $(OUT)ERRTEST.EXE
 	$(Q)if exist $(OUT)TREETEST.EXE del $(OUT)TREETEST.EXE

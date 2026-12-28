@@ -274,18 +274,20 @@ static const char *resolve_source(const struct parser *parser, char *source,
 {
     char path[_MAX_PATH];
     size_t prefix = 0;
-    size_t i;
 
     if (source[0] != '\\' && source[0] != '/' &&
         (length < 2 || source[1] != ':'))
         prefix = parser->base_length;
-    if (length >= sizeof(path) - prefix)
+    if (prefix >= sizeof(path))
         return "copy source path is too long";
     memcpy(path, parser->base_dir, prefix);
-    for (i = 0; i < length; ++i)
-        path[prefix + i] = source[i] == '/' ? '\\' : source[i];
+    if (prefix && path[prefix - 1] != '\\')
+        path[prefix++] = '\\';
+    if (length >= sizeof(path) - prefix)
+        return "copy source path is too long";
+    memcpy(path + prefix, source, length);
     path[prefix + length] = 0;
-    if (!_fullpath(result, path, _MAX_PATH))
+    if (!resolve_path(result, path))
         return "invalid copy source path";
     if (inside_destination(parser->tree, result))
         return "copy source inside destination";
@@ -536,7 +538,7 @@ static int parser_feed(struct parser *parser, const char *data,
     return MKTREE_OK;
 }
 
-/* Borrow the absolute base directory, including its final separator. */
+/* Borrow the normalized absolute base for relative copy sources. */
 int parse_string(MkTree *tree, const char *data, const char *base_dir)
 {
     struct parser parser = { 0 };

@@ -32,6 +32,19 @@ an empty destination. An empty template is invalid.
 The library uses shared parsing buffers. Serialize library calls in
 multithreaded tests, including calls involving separate tree handles.
 
+## Path normalization
+
+Open Watcom 1.9 `_fullpath()` can return `C:\DIR\..` unchanged on DOS
+and OS/2. This can hide a template or copy source inside the destination
+from a prefix check. MKTREE uses its own `resolve_path()` before checking
+for overlap, even for absolute paths.
+
+Both constructors resolve the destination and copy sources to absolute
+paths. The file constructor also resolves the template path. They collapse
+repeated separators and resolve `.` and `..` without requiring intermediate
+directories to exist. Traversal above a drive or UNC share root fails.
+Only drive roots retain a trailing separator.
+
 ## Write and remove cycles
 
 Prepare a handle once, then call `mktree_write()`, run the test and call
@@ -95,6 +108,7 @@ Run `wmake TARGET=DOS unittest` or `wmake TARGET=OS2 unittest` on the
 target system. On Linux these commands cross-compile the tests. Run
 the following executables from the target build directory.
 
+- `PATHTEST.EXE` checks drive, relative and UNC path normalization.
 - `PARSTEST.EXE` checks parsing and path validation.
 - `ERRTEST.EXE` checks diagnostics and error list management.
 - `TREETEST.EXE` checks file operations and cleanup. It needs a writable

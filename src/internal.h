@@ -46,6 +46,11 @@ struct MkTree {
     struct MkTreeError *last;
 };
 
+/* Resolve into a separate _MAX_PATH buffer, returning NULL on failure.
+ * Only drive roots have a trailing separator.
+ */
+char *resolve_path(char *out, const char *path);
+
 /* The handle owns all descendants, including partially parsed ones. */
 int parse_template(MkTree *tree, FILE *input);
 int parse_string(MkTree *tree, const char *data, const char *base_dir);

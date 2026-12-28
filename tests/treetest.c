@@ -35,7 +35,7 @@ static unsigned test_setattr(const char *path, unsigned attr)
 enum fault {
     NONE, WRITE_FAIL, CLOCK_FAIL, READ_TIME_FAIL, SET_TIME_FAIL,
     STREAM_FAIL, CLOSE_FAIL, ALLOC_FAIL, BAD_INPUT, BAD_DEST,
-    LOOKUP_FAIL, OCCUPIED, FINAL_SEPARATOR, FIND_FAIL, FIND_CLOSE_FAIL,
+    LOOKUP_FAIL, OCCUPIED, FIND_FAIL, FIND_CLOSE_FAIL,
     FIND_NONE, FIND_LONG, RMDIR_FAIL, VANISH, READ_FAIL, SOURCE_CLOSE,
     NESTED_CWD
 };
@@ -71,20 +71,13 @@ static void test_date(struct dosdate_t *date)
 }
 
 /* Select the input or destination path for a simulated failure. */
-static char *test_path(char *out, const char *path, size_t size)
+static char *test_path(char *out, const char *path)
 {
     int input = !strcmp(path, SOURCE);
 
-    /* Model OS/2 rejecting a missing directory with a final separator. */
-    if (!strcmp(path, DIR_PATH "\\") || !strcmp(path, DIR_PATH "/"))
-        return NULL;
     if (fault == (input ? BAD_INPUT : BAD_DEST))
         return NULL;
-    if (!_fullpath(out, path, size))
-        return NULL;
-    if (!input && fault == FINAL_SEPARATOR && strlen(out) + 1 < size)
-        strcat(out, "\\");
-    return out;
+    return resolve_path(out, path);
 }
 
 /* Simulate exhausted names or a failed directory lookup. */
@@ -133,7 +126,7 @@ static int test_error(FILE *fp)
 }
 
 /* Only the translation unit under test sees these failures. */
-#define _fullpath test_path
+#define resolve_path test_path
 #define stat(p,s) test_stat(p,s)
 #define calloc(n,s) (fault == ALLOC_FAIL ? NULL : calloc(n,s))
 #define fclose test_close
@@ -171,7 +164,7 @@ static int test_error(FILE *fp)
 #undef unlink
 #undef calloc
 #undef stat
-#undef _fullpath
+#undef resolve_path
 
 static MkTree tree;
 static MkTree *handle;
@@ -537,7 +530,6 @@ static void release_existing(void)
     template_file("D DATA\n");
     TEST_ASSERT_EQUAL_INT(0, mkdir(DIR_PATH));
     TEST_ASSERT_EQUAL_INT(0, create_file(&tree, &file));
-    fault = FINAL_SEPARATOR;
     TEST_ASSERT_EQUAL_INT(MKTREE_OK,
         mktree_create(&handle, SOURCE, DIR_PATH "/"));
     TEST_ASSERT_NOT_NULL(_fullpath(expected, DIR_PATH, sizeof(expected)));
@@ -599,6 +591,19 @@ static void constructor_errors(void)
     expect_failure(SOURCE, ROOT, MKTREE_ERR_INVALID_TEMPLATE);
     template_file("D DATA\nF A copy SUB\\A.BIN");
     expect_failure(SOURCE, DIR_PATH, MKTREE_ERR_INVALID_TEMPLATE);
+    TEST_ASSERT_TRUE(access(DIR_PATH, 0) != 0);
+}
+
+/* Normalize both sides of the containment check before any write. */
+static void normalized_overlap(void)
+{
+    template_file("D DATA");
+    expect_failure(ROOT "/missing/../SRC.BIN", ROOT,
+        MKTREE_ERR_INVALID_TEMPLATE);
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_TEMPLATE,
+        mktree_create_from_string(&handle,
+            "D T\nF A copy ../SUB/file.bin", ROOT "/base",
+            ROOT "/other/../SUB"));
     TEST_ASSERT_TRUE(access(DIR_PATH, 0) != 0);
 }
 
@@ -1076,6 +1081,7 @@ int main(void)
     RUN_TEST(automatic_path);
     RUN_TEST(constructor_arguments);
     RUN_TEST(constructor_errors);
+    RUN_TEST(normalized_overlap);
     RUN_TEST(destination_errors);
     RUN_TEST(random_sequence);
     RUN_TEST(hex_content);
