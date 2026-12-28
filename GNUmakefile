@@ -1,0 +1,94 @@
+# GCC development builds for Linux. Use VERBOSE=1 for helper commands.
+TARGET ?= LINUX
+ifneq ($(TARGET),LINUX)
+$(error Use TARGET=LINUX with GNU make)
+endif
+
+ifneq ($(VERBOSE),1)
+Q = @
+endif
+
+CC = gcc
+GCOV = gcov
+UNITY = tests/unity/src
+MEMORY = tests/unity/extras/memory/src
+INCLUDES = -Isrc -I$(UNITY) -I$(MEMORY) -DUNITY_EXCLUDE_FLOAT
+CFLAGS ?= -std=c99 -g -Wall -Wextra
+
+MODE ?= gcc
+ifeq ($(MODE),coverage)
+FLAGS = --coverage -fprofile-abs-path -O0
+else ifeq ($(MODE),sanitize)
+FLAGS = -fsanitize=address,undefined -fno-sanitize-recover=all \
+        -fno-omit-frame-pointer -O1
+else ifneq ($(MODE),gcc)
+$(error Unknown build mode)
+endif
+
+OUT = build/$(MODE)
+TESTS = $(addprefix $(OUT)/,pathtest parstest errtest crctest)
+
+.PHONY: all lib mktree test example unittest coverage sanitize clean
+all lib mktree test example:
+	$(error Linux currently supports unittest, coverage, sanitize and clean)
+
+unittest: $(TESTS)
+	$(Q)$(OUT)/pathtest
+	$(Q)$(OUT)/parstest
+	$(Q)$(OUT)/errtest
+	$(Q)$(OUT)/crctest
+
+# parser.c and errors.c are included directly in their respective tests.
+# Count errors.c once, using errtest instead of the object linked by parstest.
+coverage:
+	$(Q)rm -f build/coverage/*.gcda build/coverage/*.gcov
+	$(Q)$(MAKE) MODE=coverage unittest
+# Exercise relative paths at the root and both sides of _MAX_PATH.
+	$(Q)cd / && "$(CURDIR)/build/coverage/pathtest"
+	$(Q)set -e; dir=$$(mktemp -d /tmp/mktree.XXXXXXXX); \
+	    trap 'rm -rf "$$dir"' EXIT; \
+	    for len in 255 256; do \
+	        sub=$$(printf '%0*d' "$$((len - $${#dir} - 1))" 0); \
+	        mkdir "$$dir/$$sub"; \
+	        (cd "$$dir/$$sub" && "$(CURDIR)/build/coverage/pathtest"); \
+	        rmdir "$$dir/$$sub"; \
+	    done
+	$(Q)cd build/coverage && $(GCOV) -b -c -r -s "$(CURDIR)/src" \
+	    path.gcno parstest.gcno errtest.gcno crc32.gcno
+
+sanitize:
+	$(Q)$(MAKE) MODE=sanitize unittest
+
+$(OUT)/pathtest: $(OUT)/pathtest.o $(OUT)/path.o
+$(OUT)/parstest: $(OUT)/parstest.o $(OUT)/unity_memory.o \
+                 $(OUT)/errors.o $(OUT)/path.o
+$(OUT)/errtest: $(OUT)/errtest.o $(OUT)/unity_memory.o
+$(OUT)/crctest: $(OUT)/crctest.o $(OUT)/crc32.o
+
+$(TESTS): $(OUT)/unity.o
+	$(CC) $(LDFLAGS) $(FLAGS) -o $@ $^ $(LDLIBS)
+
+$(OUT):
+	$(Q)mkdir -p $@
+
+$(UNITY)/unity.c:
+	$(Q)git submodule update --init -- tests/unity
+
+$(MEMORY)/unity_memory.c: | $(UNITY)/unity.c
+
+MODULES = $(addprefix $(OUT)/,path.o errors.o crc32.o)
+$(MODULES): $(OUT)/%.o: src/%.c
+$(addsuffix .o,$(TESTS)): $(OUT)/%.o: tests/%.c
+$(OUT)/unity.o: $(UNITY)/unity.c
+$(OUT)/unity_memory.o: $(MEMORY)/unity_memory.c
+
+OBJECTS = $(addsuffix .o,$(TESTS)) $(MODULES) \
+          $(OUT)/unity.o $(OUT)/unity_memory.o
+$(OBJECTS): GNUmakefile | $(OUT) $(UNITY)/unity.c
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $(FLAGS) -MMD -MP -c \
+	    $(firstword $(filter %.c,$^)) -o $@
+
+-include $(wildcard $(OUT)/*.d)
+
+clean:
+	$(Q)rm -rf build/gcc build/coverage build/sanitize
