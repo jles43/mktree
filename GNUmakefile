@@ -45,8 +45,12 @@ $(OUT)/functest: tests/functest.c src/compat.h GNUmakefile | $(OUT)
 	$(CC) $(CPPFLAGS) -Isrc -DOUT='"$(OUT)/"' $(CFLAGS) $(FLAGS) \
 	    $(LDFLAGS) -o $@ $< $(LDLIBS)
 
-example:
-	$(error This target is not yet available on Linux)
+example: $(OUT)/example
+	$(Q)$(OUT)/example
+
+$(OUT)/example: example/linux/example.c src/mktree.h $(OUT)/libmktree.a GNUmakefile
+	$(CC) $(CPPFLAGS) -Isrc $(CFLAGS) $(FLAGS) $(LDFLAGS) -o $@ $< \
+	    $(OUT)/libmktree.a $(LDLIBS)
 
 $(OUT)/libmktree.a: $(LIB_OBJECTS)
 	$(AR) rcs $@ $^

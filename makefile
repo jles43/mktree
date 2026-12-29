@@ -209,23 +209,22 @@ parser.obj : parser.c $(LIB_HEADERS) makefile
 errors.obj : errors.c $(LIB_HEADERS) makefile
 
 !ifeqi TARGET LINUX
-example : .SYMBOLIC
-	$(Q)echo This target is not yet available on Linux.
-	$(Q)%abort
+EXAMPLE_DIR = example$(SEP)linux
 !else
-example : .SYMBOLIC dirs EXAMPLE.EXE
-!ifdef __UNIX__
-	$(Q)echo Run $(OUT)EXAMPLE.EXE on $(TARGET).
-!else
-	$(Q)$(OUT)EXAMPLE.EXE
+EXAMPLE_DIR = example$(SEP)dosos2
 !endif
 
-example.obj : example$(SEP)example.c mktree.h makefile
+example : .SYMBOLIC dirs EXAMPLE.EXE
+!ifdef RUN_TESTS
+	$(Q)$(OUT)EXAMPLE.EXE
+!else
+	$(Q)echo Run $(OUT)EXAMPLE.EXE on $(TARGET).
+!endif
+
+example.obj : $(EXAMPLE_DIR)$(SEP)example.c mktree.h makefile
 	$(CC) $(CFLAGS) -i=src -fo=$(OBJ)$^&.obj $[@
 
 EXAMPLE.EXE : example.obj $(LIBRARY)
-!endif
-
 MKTREE.EXE : main.obj $(LIBRARY)
 
 MKTREE.EXE EXAMPLE.EXE :

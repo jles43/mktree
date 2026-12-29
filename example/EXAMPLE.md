@@ -1,22 +1,40 @@
 # Testing a program with MKTREE
 
-[example.c](example.c) is a standalone integration test. It uses the
-[public header](../src/mktree.h) and the static library. You can replace
-the call to *edit_note* with your own program and adjust the expected
-verification result.
+The [DOS and OS/2 example](dosos2/example.c) and the
+[Linux example](linux/example.c) run the same integration test. Each
+uses only the [public header](../src/mktree.h) and the static library.
+Copy the source for your platform and replace the call to *edit_note*
+with your own program. Adjust the expected verification result to match.
+
+## Compare the examples
+
+From the project root, run
+
+~~~sh
+diff -u example/dosos2/example.c example/linux/example.c
+~~~
+
+The differences are confined to file paths. DOS and OS/2 use backslashes
+and Open Watcom's `_MAX_PATH`. Linux uses forward slashes and `PATH_MAX`
+from `<limits.h>`. The extra byte accommodates the terminating NUL even
+when the limit counts only pathname characters. The template uses
+`DATA/EMPTY` on all platforms because MKTREE parses template paths itself.
 
 ## Build and run
 
-From the project root, run one of these commands with Open Watcom 1.9.
+Choose a command from the project root. Use GNU Make with GCC or
+`wmake` with Open Watcom 1.9.
 
 | Command | Library | Executable |
 | --- | --- | --- |
-| wmake TARGET=DOS example | mktreec.lib | build/dos/EXAMPLE.EXE |
-| wmake TARGET=OS2 example | mktree.lib | build/os2/EXAMPLE.EXE |
+| `make example` | libmktree.a | build/gcc/example |
+| `wmake TARGET=LINUX example` | mktree.lib | build/linux/EXAMPLE.EXE |
+| `wmake TARGET=DOS example` | mktreec.lib | build/dos/EXAMPLE.EXE |
+| `wmake TARGET=OS2 example` | mktree.lib | build/os2/EXAMPLE.EXE |
 
-On DOS and OS/2 the target builds and runs the example. On Linux it
-only cross-compiles. Copy the executable to the target system and run
-it in a writable directory. It needs no fixtures or Unity installation.
+Native builds run the example automatically. When cross-compiling for DOS
+or OS/2 on Linux, copy the executable to the target system and run it
+in a writable directory. No fixtures or Unity installation are needed.
 
 ## Prepare once
 
