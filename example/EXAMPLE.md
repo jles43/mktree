@@ -36,6 +36,12 @@ Native builds run the example automatically. When cross-compiling for DOS
 or OS/2 on Linux, copy the executable to the target system and run it
 in a writable directory. No fixtures or Unity installation are needed.
 
+The example links directly to the library. It does not launch the CLI.
+Run the executable from a writable directory with enough room in its
+absolute path for the generated directory name and `DATA/NOTE.TXT`.
+On Linux the library accepts paths up to 255 bytes even when the host
+defines a larger `PATH_MAX`. Use a directory free of symbolic links.
+
 ## Prepare once
 
 The string passed to *mktree_create_from_string* describes this tree.

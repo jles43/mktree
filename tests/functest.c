@@ -37,6 +37,7 @@
 
 static unsigned failures;
 
+/* Report a failed condition for path and increment the failure count. */
 static void check(int ok, const char *path, const char *what)
 {
     if (!ok) {
@@ -66,6 +67,9 @@ static void attributes(const char *path, int directory, unsigned expected)
 #endif
 }
 
+/* Check a short file against exactly length bytes of expected data.
+ * Count an open error, a read error or any difference as a failure.
+ */
 static void contents(const char *path, const void *expected, size_t length)
 {
     unsigned char data[32];
@@ -78,6 +82,9 @@ static void contents(const char *path, const void *expected, size_t length)
         fclose(f);
 }
 
+/* Return the local modification time packed as DOS date and time.
+ * Record a failure and return zero if the timestamp cannot be read.
+ */
 static unsigned long timestamp(const char *path)
 {
 #ifdef MKTREE_LINUX
@@ -108,6 +115,9 @@ static unsigned long timestamp(const char *path)
 #endif
 }
 
+/* Compare path with the sample byte for byte and check its packed
+ * timestamp against stamp. Report I/O errors and differences.
+ */
 static void check_copy(const char *path, unsigned long stamp)
 {
     FILE *src = fopen(SAMPLE, "rb");
@@ -129,6 +139,9 @@ static void check_copy(const char *path, unsigned long stamp)
     check(timestamp(path) == stamp, path, "wrong modification time");
 }
 
+/* Check the length and FNV-1a hash of the seeded fixture at path.
+ * Record a failure if the file is unreadable or has unexpected bytes.
+ */
 static void check_random(const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -148,6 +161,9 @@ static void check_random(const char *path)
     fclose(f);
 }
 
+/* Check that path names a directory containing only optional dot
+ * entries. Report lookup, enumeration and close errors.
+ */
 static void empty_directory(const char *path)
 {
     struct stat info;
@@ -179,6 +195,7 @@ static void empty_directory(const char *path)
     check(closedir(dir) == 0, path, "cannot close directory");
 }
 
+/* Check the basic fixture in BASIC and count all observed differences. */
 static void basic_tree(void)
 {
     static const unsigned char bytes[] = { 0, 1, 2, 4, 8, 16, 32, 64, 128 };
@@ -201,6 +218,7 @@ static void basic_tree(void)
           DEEP "EMPTY.TXT", "wrong modification time");
 }
 
+/* Check both copies in COPY, including inherited and explicit times. */
 static void copy_tree(void)
 {
     check_copy(COPIES "sample.bin", timestamp(SAMPLE));
@@ -244,6 +262,9 @@ static int invoke(const char *fixture, const char *dest, int deleting)
 #endif
 }
 
+/* Create dest from fixture, call verify and request CLI removal.
+ * Count failures and skip removal if creation failed.
+ */
 static void run(const char *fixture, const char *dest, void (*verify)(void))
 {
     unsigned before = failures;
@@ -292,6 +313,9 @@ static void invalid_template(void)
         printf("PASS %s\n", fixture);
 }
 
+/* Run the CLI fixtures from the project root. Return zero only if
+ * every check passes. Failed cases may leave files for inspection.
+ */
 int main(void)
 {
     run(FIXTURES "basic.tre", BASIC, basic_tree);

@@ -61,7 +61,9 @@ typedef enum {
  * A DOS EOF byte is allowed only at the end. Blank lines are ignored.
  * Use D . alone for an empty tree. Empty templates are invalid.
  *
- * D paths start at the destination. F names belong to the last D.
+ * D paths start at the destination and use / on all platforms.
+ * Declare parents first. F names belong to the last D. Linux matches
+ * paths case-sensitively and limits absolute paths to 255 bytes.
  * Reject destinations containing the template or a copy source.
  * Store copy source paths only. Source data is read at write time.
  *
@@ -107,9 +109,11 @@ const char *mktree_path(const MkTree *tree);
  *
  * Parent directories must exist. Open and close all copy sources before
  * modifying the destination. REPLACE clears even unrelated protected
- * files. It requires a drive path below the root and must not target
- * the working directory or any of its ancestors. Failed replacement
- * cleanup may have deleted some old contents and can be retried.
+ * files. On Linux, REPLACE requires a path below /. DOS and OS/2
+ * require a path below a drive root and reject UNC paths for REPLACE.
+ * All targets reject replacement of the current directory and its
+ * ancestors. A failed replacement cleanup may have deleted some old
+ * contents and can be retried.
  *
  * Record actual byte counts and CRC-32 checksums during output.
  * After creating the root or any entries, leave partial results for

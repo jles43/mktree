@@ -3,11 +3,30 @@
 MKTREE creates and removes directory trees from templates.
 Originally written by Jauhen Leskavetz for FILECAT. See LICENSE for GPL v3.
 
-Build with Open Watcom 1.9 using `wmake TARGET=DOS` or `wmake TARGET=OS2`.
+## Build and run
 
-On Linux, use `make` for GCC or `wmake TARGET=LINUX` for Open Watcom 1.9.
-Both commands build the static library and the command-line tool.
-The Watcom executable is a 32-bit Linux ELF file named `build/linux/MKTREE.EXE`.
+Run commands from the project root. The default build produces the CLI
+and static library. Use the `mktree` or `lib` target to select one.
+
+| Target | Build command | Command-line tool |
+| --- | --- | --- |
+| DOS, Open Watcom 1.9 | `wmake TARGET=DOS` | `build/dos/MKTREE.EXE` |
+| OS/2, Open Watcom 1.9 | `wmake TARGET=OS2` | `build/os2/MKTREE.EXE` |
+| Linux, Open Watcom 1.9 | `wmake TARGET=LINUX` | `build/linux/MKTREE.EXE` |
+| Linux, GCC | `make` | `build/gcc/mktree` |
+
+The Watcom Linux executable is a 32-bit ELF binary. Its host must support
+32-bit execution. Set up the Watcom environment before running `wmake`.
+
+```text
+MKTREE [/d] template directory
+```
+
+Creation requires a new destination with an existing parent. Use `/d`
+or `/D` with the same template and directory to remove the listed entries
+and then the empty root. The CLI returns zero on success. Removal works
+in a separate process and does not check file contents. Use a dedicated
+directory because even modified files with matching names can be deleted.
 
 To create and then remove a sample tree with the GCC build, run these
 commands from the project root with an unused destination:
@@ -40,6 +59,35 @@ example using the public API.
 
 ## Template input
 
+~~~text
+D DATA
+F NOTE.TXT "First line\nSecond line"
+F BYTES.BIN hex 00 1A FF hidden
+F RAND.BIN random 1024@8372
+F SAVED.BIN copy "sample.bin" date 20240229 time 123456
+D hidden DATA/EMPTY
+~~~
+
+Each `D [hidden] path` starts at the destination. Declare parents before
+children and use `/` between components on every platform. Each `F` names
+one file in the last declared directory. File names cannot contain spaces
+or directory separators. Avoid duplicate paths.
+
+- Quoted text supports `\n` (written as CRLF), `\"` and `\\`. Use `""`
+  for a zero-byte file.
+- `hex` takes pairs of hexadecimal digits separated by whitespace.
+- `random count@seed` generates a repeatable sequence of `count` bytes.
+- `copy path` reads a file at write time. Quote paths containing spaces.
+  Relative sources use the template file's directory. String templates
+  use the supplied base directory or the current directory.
+
+File properties follow the content. Use `hidden` and `system` for DOS
+and OS/2 attributes. Linux accepts and ignores both. Times use local
+`time hhmmss` with optional `date yyyyMMdd`. A date requires a time.
+A time alone uses today's date. Copies without a time inherit the source
+modification time. Seconds round down to an even value. DOS dates span
+1980 through 2107, subject to runtime and filesystem limits.
+
 Each record may contain up to 4095 bytes. CR, LF, CRLF and LFCR delimit
 records. A final line ending is optional. A DOS EOF byte is allowed only
 at the end. Blank lines are ignored. Use a single `D .` record to describe
@@ -58,8 +106,16 @@ for overlap, even for absolute paths.
 Both constructors resolve the destination and copy sources to absolute
 paths. The file constructor also resolves the template path. They collapse
 repeated separators and resolve `.` and `..` without requiring intermediate
-directories to exist. Traversal above a drive or UNC share root fails.
-Only drive roots retain a trailing separator.
+directories to exist. Traversal above the filesystem, drive or UNC share
+root fails. Only `/` and drive roots retain a trailing
+separator. Neither the template file nor a copy source may lie inside
+the destination.
+
+Linux compares paths case-sensitively and limits absolute paths to 255
+bytes. DOS and OS/2 compare paths without regard to case. On Linux keep
+all path components and the entire tree free of symbolic links. A scan
+rejects links it encounters, but normalization is lexical and parent links
+are not checked. Prevent concurrent changes throughout each operation.
 
 ## Write and remove cycles
 
@@ -77,8 +133,9 @@ Releasing a handle leaves the filesystem untouched.
   use this mode.
 - `MKTREE_EMPTY` accepts an absent or empty destination.
 - `MKTREE_REPLACE` **deletes all existing contents**, including unrelated
-  and read-only files. Use a dedicated test directory on a drive.
-  Drive roots, the current directory and its ancestors are rejected.
+  and read-only files. Use a dedicated directory below `/` on Linux
+  or below a drive root on DOS and OS/2. Replacement rejects UNC paths,
+  filesystem roots, the working directory and its ancestors.
   A failed cleanup may have deleted some files. It can be retried.
 
 Parent directories must already exist. Copy sources are checked before
@@ -90,7 +147,8 @@ After a partial write, inspect the output and remove it before retrying.
 Tests must close files and clean up their own additions. Removal tolerates
 missing entries and preserves extra files. Leftover entries or a failed
 deletion disable further writes and removals on that handle. Successful
-removal keeps an explicit root and deletes an automatic root.
+removal by `mktree_remove()` keeps an explicit root and deletes an automatic
+root. The CLI also removes the empty explicit root after successful cleanup.
 
 ## Verification
 
@@ -101,9 +159,10 @@ list. Verification leaves the handle ready for another check or removal.
 Each directory is checked before its children. Missing, unexpected and
 mistyped branches produce one report each. An interrupted scan retains
 earlier findings and skips the rest of that branch. Sibling directories
-are still checked. Only explicitly requested attribute bits, dates and
-times are compared. A different file size skips the CRC check. The
-original template and copy sources are never reopened.
+are still checked. Verification compares explicit dates and times on
+all targets and requested attribute bits on DOS and OS/2. A different file
+size skips the CRC check. Verification never reopens the original template
+or copy sources.
 
 ## Functional tests
 
@@ -121,17 +180,37 @@ The invalid template test expects a diagnostic on line 3 and checks that
 the destination was never created.
 If creation fails, the test leaves that destination untouched for inspection.
 
-## Unity
+## Unit tests and coverage
+
+On Linux, use `make unittest` or `wmake TARGET=LINUX unittest`. Both build
+and run the suites. GCC uses `fslinux` for Linux filesystem tests.
+Watcom Linux uses the same source for `FSTEST.EXE`. Both add a time
+conversion suite (`timetest` or `TIMETEST.EXE`).
+
+| GCC command | What it runs |
+| --- | --- |
+| `make sanitize` | Unit tests with AddressSanitizer and UndefinedBehaviorSanitizer |
+| `make MODE=sanitize test example` | CLI tests and integration example with both sanitizers |
+| `make coverage` | Unit tests and gcov line and branch reports for the library in `build/coverage` |
+
+Use `make clean` for the GCC build directories or `wmake TARGET=... clean`
+with the selected Watcom target. Keep personal files out of build directories.
 
 Unit tests use Unity 2.6.1 as a Git submodule. The normal build and
 functional tests do not require it. Run `wmake TARGET=DOS unity` or
-`wmake TARGET=OS2 unity` to build Unity separately. The first build
+`wmake TARGET=OS2 unity` to build Unity separately. The first unit test build
 initializes the submodule if needed. For offline builds, run
 `git submodule update --init -- tests/unity` before going offline.
 
 Run `wmake TARGET=DOS unittest` or `wmake TARGET=OS2 unittest` on the
 target system. On Linux these commands cross-compile the tests. Run
 the following executables from the target build directory.
+
+For a forced native rebuild and test run, use
+`wmake -a TARGET=OS2 all unittest test` or substitute `TARGET=DOS`.
+Each Unity executable returns its failure count. With the default error
+handling, a failed suite stops the build before the next executable.
+The `example` target runs separately.
 
 - `PATHTEST.EXE` checks drive, relative and UNC path normalization.
 - `PARSTEST.EXE` checks parsing and path validation.
