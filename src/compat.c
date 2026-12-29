@@ -42,6 +42,23 @@ int get_dos_date(uint16_t *date)
 #endif
 }
 
+#ifdef MKTREE_LINUX
+/* Pack local time to DOS precision. Leave both outputs unchanged if
+ * conversion fails or the year is outside the DOS range.
+ */
+int encode_datetime(time_t value, uint16_t *filedate, uint16_t *filetime)
+{
+    struct tm *stamp = localtime(&value);
+
+    if (!stamp || !encode_date(stamp->tm_year + 1900, stamp->tm_mon + 1,
+        stamp->tm_mday, filedate))
+        return 0;
+    *filetime = (stamp->tm_hour << 11) | (stamp->tm_min << 5) |
+        (stamp->tm_sec / 2);
+    return 1;
+}
+#endif
+
 /* Read the modification time without moving or closing the descriptor.
  * Round seconds down to DOS resolution. On failure return zero and
  * leave both output fields unchanged.
@@ -50,16 +67,10 @@ int get_dos_datetime(int descriptor, uint16_t *filedate, uint16_t *filetime)
 {
 #ifdef MKTREE_LINUX
     struct stat info;
-    struct tm *stamp;
 
     if (fstat(descriptor, &info))
         return 0;
-    stamp = localtime(&info.st_mtime);
-    if (!stamp || !encode_date(stamp->tm_year + 1900, stamp->tm_mon + 1,
-        stamp->tm_mday, filedate))
-        return 0;
-    *filetime = (stamp->tm_hour << 11) | (stamp->tm_min << 5) |
-        (stamp->tm_sec / 2);
+    return encode_datetime(info.st_mtime, filedate, filetime);
 #else
     unsigned date, value;
 
@@ -67,8 +78,8 @@ int get_dos_datetime(int descriptor, uint16_t *filedate, uint16_t *filetime)
         return 0;
     *filedate = date;
     *filetime = value;
-#endif
     return 1;
+#endif
 }
 
 #ifdef MKTREE_LINUX

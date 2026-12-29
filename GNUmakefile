@@ -28,7 +28,7 @@ endif
 
 OUT = build/$(MODE)
 TESTS = $(addprefix $(OUT)/,pathtest parstest errtest crctest fslinux \
-          treetest timetest)
+          treetest timetest veritest)
 
 .PHONY: all lib mktree test example unittest coverage sanitize clean
 all lib mktree test example:
@@ -42,6 +42,7 @@ unittest: $(TESTS)
 	$(Q)$(OUT)/fslinux
 	$(Q)cd $(OUT) && ./treetest
 	$(Q)$(OUT)/timetest
+	$(Q)cd $(OUT) && ./veritest
 
 # Count each module once, using the test object when it includes the source.
 coverage:
@@ -59,7 +60,7 @@ coverage:
 	    done
 	$(Q)cd build/coverage && $(GCOV) -b -c -r -s "$(CURDIR)/src" \
 	    path.gcno parstest.gcno errtest.gcno crc32.gcno fslinux.gcno \
-	    treetest.gcno timetest.gcno
+	    treetest.gcno timetest.gcno veritest.gcno
 
 sanitize:
 	$(Q)$(MAKE) MODE=sanitize unittest
@@ -72,7 +73,9 @@ $(OUT)/crctest: $(OUT)/crctest.o $(OUT)/crc32.o
 $(OUT)/fslinux: $(OUT)/fslinux.o $(OUT)/errors.o
 
 $(OUT)/timetest: $(OUT)/timetest.o
-$(OUT)/treetest: $(OUT)/treetest.o $(OUT)/parser.o $(OUT)/errors.o \
+$(OUT)/veritest: $(OUT)/veritest.o $(OUT)/mktree.o
+$(OUT)/treetest: $(OUT)/treetest.o
+$(OUT)/treetest $(OUT)/veritest: $(OUT)/parser.o $(OUT)/errors.o \
                  $(OUT)/path.o $(OUT)/crc32.o $(OUT)/fs.o $(OUT)/compat.o
 
 $(TESTS): $(OUT)/unity.o

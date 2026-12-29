@@ -177,14 +177,14 @@ ERRTEST.EXE : unity.obj unitymem.obj errtest.obj
 PARSTEST.EXE : unity.obj unitymem.obj parstest.obj errors.obj path.obj
 
 PORTABLE_TESTS = PATHTEST.EXE PARSTEST.EXE ERRTEST.EXE CRCTEST.EXE FSTEST.EXE &
-                 TREETEST.EXE
+                 TREETEST.EXE VERITEST.EXE
 !ifeqi TARGET LINUX
 UNIT_TESTS = $(PORTABLE_TESTS) TIMETEST.EXE
 !ifdef __UNIX__
 RUN_TESTS = 1
 !endif
 !else
-UNIT_TESTS = $(PORTABLE_TESTS) VERITEST.EXE
+UNIT_TESTS = $(PORTABLE_TESTS)
 !ifndef __UNIX__
 RUN_TESTS = 1
 !endif
@@ -200,9 +200,8 @@ unittest : .SYMBOLIC dirs $(UNIT_TESTS)
 	$(Q)$(OUT)TREETEST.EXE
 !ifeqi TARGET LINUX
 	$(Q)$(OUT)TIMETEST.EXE
-!else
-	$(Q)$(OUT)VERITEST.EXE
 !endif
+	$(Q)$(OUT)VERITEST.EXE
 !else
 	$(Q)echo Run $(UNIT_TESTS) on $(TARGET).
 !endif

@@ -8,6 +8,10 @@
 
 #if defined(__LINUX__) || defined(__linux__)
 #define MKTREE_LINUX
+#include <time.h>
+
+/* Pack a local modification timestamp into DOS fields. */
+int encode_datetime(time_t value, uint16_t *filedate, uint16_t *filetime);
 
 /* Match the Open Watcom Linux buffer size, including the terminator. */
 #ifndef _MAX_PATH

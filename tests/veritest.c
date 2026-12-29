@@ -1,7 +1,5 @@
-#include <direct.h>
-#include <dos.h>
+#define _XOPEN_SOURCE 700
 #include <errno.h>
-#include <io.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -9,13 +7,23 @@
 #include "unity.h"
 #include "internal.h"
 
+#ifdef MKTREE_LINUX
+#include <unistd.h>
+#include <utime.h>
+#define SEP "/"
+#else
+#include <direct.h>
+#include <io.h>
+#define SEP "\\"
+#endif
+
 #define ROOT "UTVERIFY"
-#define A ROOT "\\A"
-#define X A "\\X"
-#define B ROOT "\\B"
-#define Y B "\\Y"
-#define EXTRA ROOT "\\EXTRA"
-#define NESTED EXTRA "\\NESTED"
+#define A ROOT SEP "A"
+#define X A SEP "X"
+#define B ROOT SEP "B"
+#define Y B SEP "Y"
+#define EXTRA ROOT SEP "EXTRA"
+#define NESTED EXTRA SEP "NESTED"
 
 enum fault {
     NONE, STAT_FAIL, OPEN_FAIL, READ_FAIL, CLOSE_FAIL, SEARCH_FAIL
@@ -27,10 +35,10 @@ static int opened;
 static int test_scan(MkTree *tree, const char *path, fs_visitor visit,
     void *context)
 {
-    const char *name = strrchr(path, '\\');
+    const char *name = strrchr(path, PATH_SEP);
     int rc = fs_scan(tree, path, visit, context);
 
-    if (!rc && fault == SEARCH_FAIL && name && !PATH_CMP(name, "\\A"))
+    if (!rc && fault == SEARCH_FAIL && name && !PATH_CMP(name, SEP "A"))
         return source_error(tree, path, EIO);
     return rc;
 }
@@ -39,7 +47,7 @@ static int test_scan(MkTree *tree, const char *path, fs_visitor visit,
 static int test_stat(const char *path, struct stat *info)
 {
     if (fault != STAT_FAIL)
-        return stat(path, info);
+        return lstat(path, info);
     errno = EACCES;
     return -1;
 }
@@ -73,7 +81,7 @@ static int test_error(FILE *file)
 
 #undef ferror
 #define ferror test_error
-#define stat(p,s) test_stat(p,s)
+#define lstat(p,s) test_stat(p,s)
 #define fopen test_open
 #define fclose test_close
 #define fs_scan test_scan
@@ -81,7 +89,7 @@ static int test_error(FILE *file)
 #undef fs_scan
 #undef fclose
 #undef fopen
-#undef stat
+#undef lstat
 #undef ferror
 
 static MkTree *tree;
@@ -93,7 +101,7 @@ void setUp(void)
 {
     fault = NONE;
     opened = 0;
-    owned = mkdir(ROOT) == 0;
+    owned = FS_MKDIR(ROOT) == 0;
     TEST_ASSERT_TRUE_MESSAGE(owned, "cannot reserve " ROOT);
 }
 
@@ -154,11 +162,17 @@ static void capture(void)
 static void expect(const char *text)
 {
     char line[512];
+#ifndef MKTREE_LINUX
     char expected[256];
+#endif
 
     TEST_ASSERT_NOT_NULL(fgets(line, sizeof(line), messages));
+#ifdef MKTREE_LINUX
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(line, text), line);
+#else
     strcpy(expected, text);
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(strupr(line), strupr(expected)), line);
+#endif
 }
 
 /* Detect spurious extra diagnostics, including cascaded missing paths. */
@@ -172,14 +186,14 @@ static void end_messages(void)
 /* Validate all file kinds and repeat without reopening a copy source. */
 static void clean_tree(void)
 {
-    put(ROOT "\\SRC", "sample");
+    put(ROOT SEP "SRC", "sample");
     TEST_ASSERT_EQUAL_INT(0, mktree_create_from_string(&tree,
         "D T\nF F copy SRC\nF EMPTY \"\"\nD T/Sub\n"
         "F Text \"a\\nb\" date 20240229 time 123457\n"
         "F Hex hex 00 1A FF hidden system\nF Rand random 2049@1",
         ROOT, A));
     TEST_ASSERT_EQUAL_INT(0, mktree_write(tree, MKTREE_NEW));
-    TEST_ASSERT_EQUAL_INT(0, unlink(ROOT "\\SRC"));
+    TEST_ASSERT_EQUAL_INT(0, unlink(ROOT SEP "SRC"));
     TEST_ASSERT_EQUAL_INT(0, mktree_verify(tree));
     TEST_ASSERT_EQUAL_INT(5, opened);
     TEST_ASSERT_EQUAL_INT(0, mktree_verify(tree));
@@ -206,11 +220,11 @@ static void branches(void)
 {
     write_case("D A\nD A/X\nF F \"\"");
     TEST_ASSERT_EQUAL_INT(0, mktree_verify(tree));
-    TEST_ASSERT_EQUAL_INT(0, unlink(X "\\F"));
+    TEST_ASSERT_EQUAL_INT(0, unlink(X SEP "F"));
     TEST_ASSERT_EQUAL_INT(0, rmdir(X));
     TEST_ASSERT_EQUAL_INT(0, rmdir(A));
-    TEST_ASSERT_EQUAL_INT(0, mkdir(EXTRA));
-    TEST_ASSERT_EQUAL_INT(0, mkdir(NESTED));
+    TEST_ASSERT_EQUAL_INT(0, FS_MKDIR(EXTRA));
+    TEST_ASSERT_EQUAL_INT(0, FS_MKDIR(NESTED));
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_UNEXPECTED_ENTRY, mktree_verify(tree));
     capture();
     expect(EXTRA ": unexpected directory");
@@ -227,8 +241,8 @@ static void type_changes(void)
     TEST_ASSERT_EQUAL_INT(0, rmdir(A));
     put(A, "wrong");
     TEST_ASSERT_EQUAL_INT(0, unlink(Y));
-    TEST_ASSERT_EQUAL_INT(0, mkdir(Y));
-    put(Y "\\Z", "wrong");
+    TEST_ASSERT_EQUAL_INT(0, FS_MKDIR(Y));
+    put(Y SEP "Z", "wrong");
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_TYPE, mktree_verify(tree));
     capture();
     expect(A ": expected directory, found file");
@@ -270,13 +284,7 @@ static void changed_crc(void)
 /* Use a known timestamp to avoid assumptions about the system clock. */
 static void set_stamp(const char *path)
 {
-    FILE *file = fopen(path, "r+b");
-    unsigned rc;
-
-    TEST_ASSERT_NOT_NULL(file);
-    rc = _dos_setftime(fileno(file), 0x5821, 0x0841);
-    TEST_ASSERT_EQUAL_INT(0, fclose(file));
-    TEST_ASSERT_EQUAL_UINT(0, rc);
+    TEST_ASSERT_TRUE(set_dos_datetime(path, 0x5821, 0x0841));
 }
 
 /* A missing directory attribute must not hide a changed child file. */
@@ -284,15 +292,22 @@ static void metadata(void)
 {
     write_case("D hidden A\nF X \"abc\" hidden system "
         "date 20240229 time 123457");
+#ifndef MKTREE_LINUX
     TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(A, _A_NORMAL));
     TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(X, _A_NORMAL));
+#endif
     put(X, "bad size");
     set_stamp(X);
+#ifdef MKTREE_LINUX
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_DATE, mktree_verify(tree));
+    capture();
+#else
     TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(X, _A_HIDDEN));
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_ATTRIBUTES, mktree_verify(tree));
     capture();
     expect(A ": attributes mismatch (expected H, found -)");
     expect(X ": attributes mismatch (expected HS, found H)");
+#endif
     expect("date mismatch (expected 2024-02-29, found 2024-01-01)");
     expect("time mismatch (expected 12:34:56, found 01:02:02)");
     expect(X ": size mismatch");
@@ -304,13 +319,41 @@ static void metadata(void)
 static void requested_bits(void)
 {
     write_case("D A\nF X \"abc\" hidden time 010203");
+#ifdef MKTREE_LINUX
+    set_stamp(X);
+#else
     TEST_ASSERT_EQUAL_UINT(0, _dos_setfileattr(X, _A_NORMAL));
     set_stamp(X);
     TEST_ASSERT_EQUAL_UINT(0,
         _dos_setfileattr(X, _A_HIDDEN | _A_SYSTEM | _A_RDONLY));
+#endif
     TEST_ASSERT_EQUAL_INT(0, mktree_verify(tree));
     TEST_ASSERT_FALSE(mktree_has_errors(tree));
 }
+
+#ifdef MKTREE_LINUX
+/* Reject a FIFO before opening it, even when its size matches. */
+static void special_file(void)
+{
+    write_case("D A\nF X \"\"");
+    TEST_ASSERT_EQUAL_INT(0, unlink(X));
+    TEST_ASSERT_EQUAL_INT(0, mknod(X, S_IFIFO | 0600, 0));
+    fault = OPEN_FAIL;
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_INVALID_PATH, mktree_verify(tree));
+    TEST_ASSERT_EQUAL_INT(0, opened);
+}
+
+/* An unrepresentable timestamp must not suppress the CRC check. */
+static void early_date(void)
+{
+    struct utimbuf times = {0, 0};
+
+    write_case("D A\nF X \"x\" date 20240229 time 120000");
+    TEST_ASSERT_EQUAL_INT(0, utime(X, &times));
+    TEST_ASSERT_EQUAL_INT(MKTREE_ERR_READ, mktree_verify(tree));
+    TEST_ASSERT_EQUAL_INT(1, opened);
+}
+#endif
 
 /* Report inaccessible, absent and mistyped destinations only once. */
 static void root_errors(void)
@@ -356,7 +399,7 @@ static void interrupted_search(void)
 {
     write_case("D A\nF X \"abc\"\nF Z \"\"\nD B\nF Y \"\"");
     put(X, "a");
-    TEST_ASSERT_EQUAL_INT(0, unlink(A "\\Z"));
+    TEST_ASSERT_EQUAL_INT(0, unlink(A SEP "Z"));
     TEST_ASSERT_EQUAL_INT(0, unlink(Y));
     fault = SEARCH_FAIL;
     TEST_ASSERT_EQUAL_INT(MKTREE_ERR_SIZE, mktree_verify(tree));
@@ -379,6 +422,10 @@ int main(void)
     RUN_TEST(changed_crc);
     RUN_TEST(metadata);
     RUN_TEST(requested_bits);
+#ifdef MKTREE_LINUX
+    RUN_TEST(special_file);
+    RUN_TEST(early_date);
+#endif
     RUN_TEST(root_errors);
     RUN_TEST(read_errors);
     RUN_TEST(interrupted_search);

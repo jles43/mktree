@@ -1,9 +1,12 @@
-#include <direct.h>
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #include "internal.h"
+
+#ifndef MKTREE_LINUX
+#include <direct.h>
+#endif
 
 enum match_status {
     UNSEEN, MATCHED, WRONG_TYPE
@@ -47,20 +50,45 @@ static int check_crc(MkTree *tree, const struct entry *entry)
     return MKTREE_OK;
 }
 
-/* Check explicit timestamps independently. A different length already
- * proves a content mismatch, so avoid opening the file in that case.
+/* Compare only requested fields. A conversion failure does not prevent
+ * the caller from checking the file contents.
  */
+static void check_timestamp(struct verification *check,
+    const struct entry *entry, const fs_item *item)
+{
+    MkTree *tree = check->tree;
+    const struct file_properties *props = &entry->props;
+#ifdef MKTREE_LINUX
+    uint16_t date, time;
+
+    if (!encode_datetime(item->st_mtime, &date, &time)) {
+        remember(check, source_error(tree, entry->path, ERANGE));
+        return;
+    }
+#else
+    uint16_t date = item->d_date, time = item->d_time;
+#endif
+
+    if (props->date && props->date != date)
+        remember(check, date_error(tree, entry, date));
+    if (props->time != time)
+        remember(check, time_error(tree, entry, time));
+}
+
+/* Check timestamps independently. Skip CRC reads for unequal lengths. */
 static void check_file(struct verification *check, const struct entry *entry,
     const fs_item *item)
 {
     MkTree *tree = check->tree;
-    const struct file_properties *props = &entry->props;
-    unsigned long size = (unsigned long)item->d_size;
+#ifdef MKTREE_LINUX
+    unsigned long size = (unsigned long)item->st_size;
+#else
+    unsigned long size = item->d_size;
+#endif
 
-    if (props->date && props->date != item->d_date)
-        remember(check, date_error(tree, entry, item->d_date));
-    if (props->has_time && props->time != item->d_time)
-        remember(check, time_error(tree, entry, item->d_time));
+    /* The parser requires a time whenever a date is specified. */
+    if (entry->props.has_time)
+        check_timestamp(check, entry, item);
     if (entry->size != size)
         remember(check, size_error(tree, entry, size));
     else
@@ -76,7 +104,9 @@ static int check_child(void *context, const char *path,
     struct verification *check = context;
     struct entry *entry;
     int directory = FS_ISDIR(item);
+#ifndef MKTREE_LINUX
     unsigned required;
+#endif
 
     for (entry = check->dir->child; entry; entry = entry->next) {
         if (!PATH_CMP(entry->path, path))
@@ -92,9 +122,16 @@ static int check_child(void *context, const char *path,
         return 1;
     }
     entry->found = MATCHED;
+#ifdef MKTREE_LINUX
+    if (!directory && !S_ISREG(item->st_mode)) {
+        remember(check, path_error(check->tree, path));
+        return 1;
+    }
+#else
     required = entry->props.attributes;
     if ((item->d_attr & required) != required)
         remember(check, attributes_error(check->tree, entry, item->d_attr));
+#endif
     if (!directory)
         check_file(check, entry, item);
     return 1;
@@ -138,7 +175,7 @@ int mktree_verify(MkTree *tree)
         return MKTREE_ERR_INVALID_ARGUMENT;
     if (tree->state != TREE_WRITTEN)
         return state_error(tree);
-    if (stat(tree->destination, &info)) {
+    if (lstat(tree->destination, &info)) {
         if (errno == ENOENT)
             return missing_error(tree, tree->destination);
         return source_error(tree, tree->destination, errno);
