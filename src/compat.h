@@ -9,6 +9,7 @@
 #if defined(__LINUX__) || defined(__linux__)
 #define MKTREE_LINUX
 #include <time.h>
+#include <unistd.h>
 
 /* Pack a local modification timestamp into DOS fields. */
 int encode_datetime(time_t value, uint16_t *filedate, uint16_t *filetime);
@@ -36,6 +37,7 @@ int encode_datetime(time_t value, uint16_t *filedate, uint16_t *filetime);
 #define PATH_CMP strcmp
 #define PATH_NCMP strncmp
 #else
+#include <direct.h>
 #include <dos.h>
 #include <strings.h>
 #define FS_MKDIR(path) mkdir(path)

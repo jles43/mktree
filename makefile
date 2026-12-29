@@ -1,4 +1,4 @@
-# Open Watcom 1.9, DOS, 32-bit OS/2 or Linux (portable unit tests only)
+# Open Watcom 1.9, DOS, 32-bit OS/2 or Linux
 # Use wmake VERBOSE=1 to show auxiliary commands.
 !ifeq VERBOSE 1
 Q =
@@ -62,15 +62,9 @@ TEST_FLAGS = $(UNITY_FLAGS) -i=src -i=$(UNITY) -i=$(MEMORY)
 .obj : $(OBJDIR)
 .exe : $(OUTDIR)
 
-!ifeqi TARGET LINUX
-all lib archive mktree example functest test : .SYMBOLIC
-	$(Q)echo Linux currently supports only unittest and clean.
-	$(Q)%abort
-!else
 all : .SYMBOLIC lib mktree
 
 mktree : .SYMBOLIC dirs MKTREE.EXE
-!endif
 
 dirs : .SYMBOLIC
 	$(Q)if not exist build mkdir build
@@ -96,7 +90,6 @@ DOSMODEL = h
 !endif
 !endif
 
-!ifneqi TARGET LINUX
 !ifdef DOSMODEL
 lib : .SYMBOLIC
 	$(Q)wmake -h $(__MAKEOPTS__) TARGET=DOS LIBMODEL=$(DOSMODEL) &
@@ -112,7 +105,6 @@ $(LIBRARY) : mktree.obj parser.obj errors.obj fs.obj &
 	wlib -q -n -b $^@ @<<
 $<
 <<
-!endif
 
 unity : .SYMBOLIC dirs unity.obj
 
@@ -211,12 +203,16 @@ path.obj : path.c $(LIB_HEADERS) makefile
 verify.obj : verify.c $(LIB_HEADERS) makefile
 fs.obj : fs.c $(LIB_HEADERS) makefile
 crc32.obj : crc32.c $(LIB_HEADERS) makefile
-main.obj : main.c mktree.h makefile
+main.obj : main.c compat.h mktree.h makefile
 mktree.obj : mktree.c $(LIB_HEADERS) makefile
 parser.obj : parser.c $(LIB_HEADERS) makefile
 errors.obj : errors.c $(LIB_HEADERS) makefile
 
-!ifneqi TARGET LINUX
+!ifeqi TARGET LINUX
+example functest test : .SYMBOLIC
+	$(Q)echo This target is not yet available on Linux.
+	$(Q)%abort
+!else
 example : .SYMBOLIC dirs EXAMPLE.EXE
 !ifdef __UNIX__
 	$(Q)echo Run $(OUT)EXAMPLE.EXE on $(TARGET).
@@ -228,6 +224,8 @@ example.obj : example$(SEP)example.c mktree.h makefile
 	$(CC) $(CFLAGS) -i=src -fo=$(OBJ)$^&.obj $[@
 
 EXAMPLE.EXE : example.obj $(LIBRARY)
+!endif
+
 MKTREE.EXE : main.obj $(LIBRARY)
 
 MKTREE.EXE EXAMPLE.EXE :
@@ -240,6 +238,7 @@ file $[@
 library $(LIBRARY)
 <<
 
+!ifneqi TARGET LINUX
 functest.obj : tests$(SEP)functest.c makefile
 	$(CC) $(CFLAGS) -fo=$(OBJ)$^&.obj $[@
 

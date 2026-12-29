@@ -27,12 +27,24 @@ $(error Unknown build mode)
 endif
 
 OUT = build/$(MODE)
+LIB_OBJECTS = $(addprefix $(OUT)/,path.o errors.o crc32.o compat.o \
+                parser.o fs.o mktree.o verify.o)
 TESTS = $(addprefix $(OUT)/,pathtest parstest errtest crctest fslinux \
           treetest timetest veritest)
 
 .PHONY: all lib mktree test example unittest coverage sanitize clean
-all lib mktree test example:
-	$(error Linux currently supports unittest, coverage, sanitize and clean)
+all: lib mktree
+lib: $(OUT)/libmktree.a
+mktree: $(OUT)/mktree
+
+test example:
+	$(error This target is not yet available on Linux)
+
+$(OUT)/libmktree.a: $(LIB_OBJECTS)
+	$(AR) rcs $@ $^
+
+$(OUT)/mktree: $(OUT)/main.o $(OUT)/libmktree.a
+	$(CC) $(LDFLAGS) $(FLAGS) -o $@ $^ $(LDLIBS)
 
 unittest: $(TESTS)
 	$(Q)$(OUT)/pathtest
@@ -89,8 +101,7 @@ $(UNITY)/unity.c:
 
 $(MEMORY)/unity_memory.c: | $(UNITY)/unity.c
 
-MODULES = $(addprefix $(OUT)/,path.o errors.o crc32.o compat.o \
-            parser.o fs.o mktree.o)
+MODULES = $(LIB_OBJECTS) $(OUT)/main.o
 $(MODULES): $(OUT)/%.o: src/%.c
 $(addsuffix .o,$(TESTS)): $(OUT)/%.o: tests/%.c
 $(OUT)/unity.o: $(UNITY)/unity.c
@@ -98,7 +109,8 @@ $(OUT)/unity_memory.o: $(MEMORY)/unity_memory.c
 
 OBJECTS = $(addsuffix .o,$(TESTS)) $(MODULES) \
           $(OUT)/unity.o $(OUT)/unity_memory.o
-$(OBJECTS): GNUmakefile | $(OUT) $(UNITY)/unity.c
+$(filter-out $(MODULES),$(OBJECTS)): | $(UNITY)/unity.c
+$(OBJECTS): GNUmakefile | $(OUT)
 	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $(FLAGS) -MMD -MP -c \
 	    $(firstword $(filter %.c,$^)) -o $@
 

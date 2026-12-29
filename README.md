@@ -5,10 +5,26 @@ Originally written by Jauhen Leskavetz for FILECAT. See LICENSE for GPL v3.
 
 Build with Open Watcom 1.9 using `wmake TARGET=DOS` or `wmake TARGET=OS2`.
 
+On Linux, use `make` for GCC or `wmake TARGET=LINUX` for Open Watcom 1.9.
+Both commands build the static library and the command-line tool.
+The Watcom executable is a 32-bit Linux ELF file named `build/linux/MKTREE.EXE`.
+
+To create and then remove a sample tree with the GCC build, run these
+commands from the project root with an unused destination:
+
+```sh
+build/gcc/mktree tests/fixtures/basic.tre demo
+build/gcc/mktree /d tests/fixtures/basic.tre demo
+```
+
+Linux paths are case-sensitive. Linux ignores DOS hidden and system attributes.
+
 ## Static library
 
 Include `src/mktree.h` and link the library matching your program.
 
+- `make lib` builds `build/gcc/libmktree.a` on Linux.
+- `wmake TARGET=LINUX lib` builds `build/linux/mktree.lib`.
 - `wmake TARGET=OS2 lib` builds `build/os2/mktree.lib` (32-bit flat).
   OS/2 ignores `MODEL`.
 - `wmake TARGET=DOS lib` builds `build/dos/mktreec.lib` (compact).
