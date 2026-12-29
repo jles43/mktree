@@ -107,6 +107,10 @@ original template and copy sources are never reopened.
 
 ## Functional tests
 
+On Linux, run `make test` (GCC) or `wmake TARGET=LINUX test` (Open Watcom)
+from the project root. Both commands build and run the CLI tests.
+Use the `functest` target to build without running them.
+
 From the project root on DOS or OS/2, run `wmake TARGET=DOS test` or
 `wmake TARGET=OS2 test` respectively. When cross-compiling on Linux,
 the same commands build the tests only. Run `build\dos\FUNCTEST.EXE`

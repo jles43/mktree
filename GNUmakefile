@@ -32,12 +32,20 @@ LIB_OBJECTS = $(addprefix $(OUT)/,path.o errors.o crc32.o compat.o \
 TESTS = $(addprefix $(OUT)/,pathtest parstest errtest crctest fslinux \
           treetest timetest veritest)
 
-.PHONY: all lib mktree test example unittest coverage sanitize clean
+.PHONY: all lib mktree functest test example unittest coverage sanitize clean
 all: lib mktree
 lib: $(OUT)/libmktree.a
 mktree: $(OUT)/mktree
 
-test example:
+functest: mktree $(OUT)/functest
+test: functest
+	$(Q)$(OUT)/functest
+
+$(OUT)/functest: tests/functest.c src/compat.h GNUmakefile | $(OUT)
+	$(CC) $(CPPFLAGS) -Isrc -DOUT='"$(OUT)/"' $(CFLAGS) $(FLAGS) \
+	    $(LDFLAGS) -o $@ $< $(LDLIBS)
+
+example:
 	$(error This target is not yet available on Linux)
 
 $(OUT)/libmktree.a: $(LIB_OBJECTS)

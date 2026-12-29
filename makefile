@@ -209,7 +209,7 @@ parser.obj : parser.c $(LIB_HEADERS) makefile
 errors.obj : errors.c $(LIB_HEADERS) makefile
 
 !ifeqi TARGET LINUX
-example functest test : .SYMBOLIC
+example : .SYMBOLIC
 	$(Q)echo This target is not yet available on Linux.
 	$(Q)%abort
 !else
@@ -238,20 +238,18 @@ file $[@
 library $(LIBRARY)
 <<
 
-!ifneqi TARGET LINUX
-functest.obj : tests$(SEP)functest.c makefile
-	$(CC) $(CFLAGS) -fo=$(OBJ)$^&.obj $[@
+functest.obj : tests$(SEP)functest.c compat.h makefile
+	$(CC) $(CFLAGS) -i=src -fo=$(OBJ)$^&.obj $[@
 
 FUNCTEST.EXE : functest.obj
 
 functest : .SYMBOLIC dirs MKTREE.EXE FUNCTEST.EXE
 
 test : .SYMBOLIC functest
-!ifdef __UNIX__
-	$(Q)echo Run $(OUT)FUNCTEST.EXE from the project root on $(TARGET).
-!else
+!ifdef RUN_TESTS
 	$(Q)$(OUT)FUNCTEST.EXE
-!endif
+!else
+	$(Q)echo Run $(OUT)FUNCTEST.EXE from the project root on $(TARGET).
 !endif
 
 FUNCTEST.EXE PARSTEST.EXE ERRTEST.EXE TREETEST.EXE &
